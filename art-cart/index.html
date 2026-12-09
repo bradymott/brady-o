@@ -2678,6 +2678,9 @@ const Sound = (() => {
     get retro() { return retro; },
     sfxNames: Object.keys(SFX),
     get trackNames() { return Object.keys(TRACKS); },
+    // the music buses, for a game that sequences its own music on Sound's context (Burning Man's DJ decks):
+    // { ctx, music (music volume -> compressor), rev (music reverb send), master } or null before the first unlock
+    musicBus() { return ctx && !dead ? { ctx, music: musicBus, rev: mRevIn, master } : null; },
     // add a new song at load time (same format as the built-in TRACKS); existing songs can't be replaced
     addTrack(name, def) { try { if (typeof name === 'string' && def && !has(TRACKS, name)) { TRACKS[name] = def; return true; } } catch (e) { /* ignore */ } return false; },
     // dev aid: returns authoring problems per track (empty object when all tracks are well-formed)
@@ -3607,6 +3610,18 @@ const BURNS_GFX = {
   }
 };
 
+/* ---------------- the look: per-game art direction the renderer reads every frame ----------------
+   The engine defaults keep Super Art Kart's look; Brady Goes to Burning Man raises them in 40_burns_l_app.js.
+   alkali: pull the playa toward its real pale, low-saturation crust (0..1); tracks: tyre ruts, bike tracks and
+   footprints on the playa (0..1); cracks: crack contrast (1 = default). A world's def.ground.look overrides any of them.
+   skyGrad: 0 the classic sky gradient, 1 one that reaches blue sooner and keeps its colour; hazeBand: height of the
+   horizon haze band (radians); ridges: 1 = ridged mountain ranges instead of the soft silhouette. A palette's
+   skyGrad / hazeBand / ridges override these. toneDay / toneNight: [warm highlights, cool shadows] split tone in
+   the final grade (0 = off), blended by how dark the scene is. dust: playa dust on props, vehicles and people
+   (up-facing surfaces and a band at the foot), tinted like the world's ground (0 = off). grime: tone variation
+   across plain painted static surfaces (0 = off; 0.4 = about +-10%). */
+const BURNS_LOOK = { alkali: 0, tracks: 0, cracks: 1, skyGrad: 0, hazeBand: 0.3, ridges: 0, toneDay: [0, 0], toneNight: [0, 0], dust: 0, grime: 0 };
+
 const BURNS_GLSL_OUT = `
 uniform vec4 uExp;   // x exposure (LDR path), y dust haze, z night 0..1, w glow boost
 vec3 bLin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
@@ -3631,6 +3646,12 @@ uniform vec3 uPC[NPL];
 uniform int uNPL;
 #endif
 uniform float uTrip, uTime, uEmB;
+uniform vec4 uDust; uniform vec3 uDustC;   // playa dust on things: x amount, y height of the dusty band at the foot (m); colour (linear)
+// fine playa dust settles on whatever faces up and coats everything near the ground (not on glowing parts)
+vec3 bDust(vec3 alb, vec3 n, vec3 w, float e) {
+  float k = (smoothstep(0.55, 0.95, n.y) * 0.55 + (1.0 - smoothstep(0.0, uDust.y, w.y)) * 0.45) * uDust.x * (1.0 - step(0.5, e));
+  return mix(alb, uDustC * (0.8 + 0.4 * alb), k);
+}
 #ifdef SHADOWS
 uniform highp sampler2DShadow uShadow;
 uniform mat4 uShadowM;
@@ -3747,14 +3768,18 @@ const BURNS_GLSL_POSTVS = `attribute vec2 aPos; varying vec2 vUV; void main(){ v
 // the static mesh fragment shader (merged chunks and instanced props share it)
 const BURNS_GLSL_MESHFS = `precision highp float;
 varying vec3 vW; varying vec3 vN; varying vec4 vC; varying vec2 vT; varying float vG;
-uniform sampler2D uTex;
+uniform sampler2D uTex, uDetM;
 uniform float uAlphaK;
 ${BURNS_GLSL_LIGHT}
 void main(){
   vec4 t = texture2D(uTex, vT);
   vec3 alb = bLin(vC.rgb * (1.0 - t.a) + t.rgb);
   vec3 n = normalize(vN);
+  if (uDust.x > 0.0) alb = bDust(alb, n, vW, vC.a);
 #ifdef BUMP
+  // weathering: plain painted surfaces vary a little in tone across their faces (sun-bleached, scuffed, dusty),
+  // which breaks the flat computer-colour look; atlas-textured and glowing parts are left alone
+  if (uDust.z > 0.0 && t.a < 0.02 && vC.a < 0.5) alb *= 1.0 + (texture2D(uDetM, vW.xz * 0.12 + vec2(vW.y * 0.09, -vW.y * 0.07)).g - 0.5) * uDust.z;
   vec3 nb = bBump(n, vW, dot(t.rgb, vec3(0.3, 0.59, 0.11)), 0.004);
   n = t.a > 0.02 ? nb : n;
 #endif
@@ -3883,6 +3908,7 @@ void main(){
   vec3 srgb = vC.rgb * (1.0 - t.a) + t.rgb;
   vec3 alb = bLin(srgb);
   vec3 n = normalize(vN);
+  if (uDust.x > 0.0) alb = bDust(alb, n, vW, vC.a);
 #ifdef BUMP
   vec3 nb = bBump(n, vW, dot(t.rgb, vec3(0.3, 0.59, 0.11)), 0.0025);
   // cloth: soft folds + a fine weave on matte, untextured, non-skin surfaces (bone-local, so it rides the body)
@@ -3947,20 +3973,29 @@ uniform vec3 uZen, uHor, uFogC, uSunD, uSunC, uMoonD, uMtnC, uCityD, uCityC;
 uniform vec4 uSkyK, uCloud, uMid, uAtm;
 uniform vec3 uCloudC;
 uniform float uTime, uHaze, uTrip, uEqui;
+uniform vec4 uSkyL;   // x gradient (0 classic, 1 the look's: quicker to blue, chroma kept), y horizon haze band height (rad), z ridged mountains, w -
 ${BURNS_GLSL_OUT}
 float h3(vec3 p){ p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.13)); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float h2(vec2 p){ p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
 float n2(vec2 p){ vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(h2(i), h2(i + vec2(1.0, 0.0)), f.x), mix(h2(i + vec2(0.0, 1.0)), h2(i + vec2(1.0, 1.0)), f.x), f.y); }
 float fbm(vec2 p){ return n2(p) * 0.5 + n2(p * 2.03 + 1.7) * 0.25 + n2(p * 4.01 + 5.3) * 0.125 + n2(p * 8.07 + 9.1) * 0.0625; }
+// a ridged range along the horizon: noise sampled around a circle (seamless in azimuth), sharp crests, eroded flanks
+float ridge(vec2 q){ float s = 0.0, a = 0.55; for (int k = 0; k < 5; k++) { float v = 1.0 - abs(n2(q) * 2.0 - 1.0); s += v * v * a; q = q * 2.07 + vec2(3.1, 1.7); a *= 0.5; } return s; }
 void main(){
   vec3 d;
   if (uEqui > 0.5) { float lon = vN.x * 3.14159265, lat = vN.y * 1.57079633; d = vec3(sin(lon) * cos(lat), sin(lat), cos(lon) * cos(lat)); }   // the probe: one pixel per direction
   else d = normalize(uF + uR * (vN.x * uTan.x) + uU * ((vN.y - uTan.z) * uTan.y));
   float el = asin(clamp(d.y, -1.0, 1.0));
+  // below the horizon the sky is only the fog colour (the ground covers it on screen; the probe's lower half)
+  if (el < -0.02 && uTrip <= 0.0) { gl_FragColor = bOut(bLin(uFogC), 1.0); return; }
   float az = atan(d.x, d.z);
   float gy = pow(clamp(el / 1.25, 0.0, 1.0), 0.55);
+  gy = mix(gy, 1.0 - exp(-max(el, 0.0) * 3.4), uSkyL.x);
   vec3 col = mix(uHor, uZen, gy);
+  // a linear blend of a warm horizon and a blue zenith goes grey in between; the look keeps its colour
+  float cl0 = dot(col, vec3(0.3, 0.59, 0.11));
+  col = max(mix(vec3(cl0), col, 1.0 + 1.2 * gy * (1.0 - gy) * uSkyL.x), 0.0);
   col = mix(col, uMid.rgb, uMid.a * (1.0 - abs(gy * 2.0 - 1.0)));
   float sEl = asin(clamp(uSunD.y, -1.0, 1.0));
   float sd = max(dot(d, uSunD), 0.0);
@@ -4022,10 +4057,33 @@ void main(){
   }
   float cg = max(dot(hd, uCityD), 0.0);
   col += uCityC * pow(cg, 5.0) * exp(-max(el, 0.0) * 10.0);
-  col = mix(col, uFogC, uHaze * (1.0 - smoothstep(0.0, 0.3, el)));
+  col = mix(col, uFogC, uHaze * (1.0 - smoothstep(0.0, uSkyL.y, el)));
   float m = uSkyK.w * (0.55 + 0.24 * sin(az * 3.0 + 1.3) + 0.12 * sin(az * 7.0 + 0.4) + 0.06 * sin(az * 19.0 + 2.1) + 0.03 * sin(az * 43.0));
   bool mtn = el < m;
-  if (mtn) col = mix(uMtnC, uFogC, clamp(1.0 - (m - el) / max(m, 0.001) * 1.2, 0.0, 1.0) * 0.55);
+  if (uSkyL.z > 0.5 && uSkyK.w > 0.0 && el < uSkyK.w * 1.1 && el > -0.03) {
+    // two ranges: a far, hazy crest line and a nearer, darker one across part of the horizon (the Black Rock and
+    // Granite ranges); sunlit faces away from a low sun, backlit silhouettes toward it, gullies, a hazy foot
+    vec2 ring = vec2(cos(az), sin(az));
+    // (peaks stay within the classic silhouette's height, so a low sun the palettes place above the hills stays visible)
+    float hf = uSkyK.w * (0.25 + 0.72 * ridge(ring * 2.3 + 11.0));
+    // a low sun sets into a saddle in the range rather than behind a peak (the sun disc is the point of a sunset)
+    float saddle = 1.0 - 0.55 * smoothstep(0.97, 1.0, dot(hd, hs)) * smoothstep(0.22, 0.02, sEl);
+    hf *= saddle;
+    float sect = smoothstep(0.35, 0.65, n2(ring * 1.4 + 4.0)) * saddle;
+    float hn = uSkyK.w * (0.1 + 0.55 * ridge(ring * 4.1 + 2.0)) * sect;
+    float lit = mix(1.12, 0.72, pow(toward, 2.0) * (0.4 + 0.6 * tw));
+    float gul = 0.86 + 0.14 * n2(vec2(az * 150.0, el * 22.0 + n2(vec2(az * 40.0, 0.0)) * 2.0));
+    vec3 air = mix(uFogC, uHor, 0.45);   // distance turns the ranges toward the sky's own horizon colour (blue by day)
+    mtn = el < max(hf, hn);
+    if (el < hf) {
+      float k = clamp(el / max(hf, 0.001), 0.0, 1.0);
+      col = mix(air, uMtnC * lit * gul, (0.32 + 0.3 * k) * (1.0 - uHaze * 0.35));
+    }
+    if (el < hn) {
+      float k = clamp(el / max(hn, 0.001), 0.0, 1.0);
+      col = mix(mix(air, uFogC, 0.5), uMtnC * lit * 0.85 * gul, (0.5 + 0.35 * k) * (1.0 - uHaze * 0.3));
+    }
+  } else if (mtn) col = mix(uMtnC, uFogC, clamp(1.0 - (m - el) / max(m, 0.001) * 1.2, 0.0, 1.0) * 0.55);
   if (el < 0.0) col = uFogC;
   if (uTrip > 0.0) { float a = uTime * 0.9 + az * 2.0; col = mix(col, col.gbr * 1.2 + 0.05 * vec3(sin(a), sin(a + 2.0), sin(a + 4.0)), uTrip * 0.6); }
   vec3 lin = bLin(col);
@@ -4038,47 +4096,57 @@ uniform mat4 uVP; uniform vec4 uPaintXf;
 varying vec3 vW; varying vec3 vN; varying vec2 vP;
 void main(){ vW = aPos; vN = aNrm; vP = (aPos.xz - uPaintXf.xy) * uPaintXf.zw; gl_Position = uVP * vec4(aPos, 1.0); }`, `precision highp float;
 varying vec3 vW; varying vec3 vN; varying vec2 vP;
-uniform sampler2D uPaint, uDet;
+uniform sampler2D uPaint, uDet, uTrk;
 uniform vec4 uDetK;
+uniform vec4 uLook;   // x alkali calibration (pale, low-saturation crust), y tyre tracks / footprints, z crack strength, w -
 uniform vec3 uGround;
 ${BURNS_GLSL_LIGHT}
 void main(){
   vec3 n = normalize(vN);
   vec4 p = texture2D(uPaint, vP);
   vec3 alb = uGround * (1.0 - p.a) + p.rgb;
+  // the real playa is a pale, nearly neutral alkali crust; painted roads and marks keep most of their colour
+  float l0 = dot(alb, vec3(0.3, 0.59, 0.11));
+  alb = mix(alb, vec3(l0) * vec3(1.1, 1.0, 0.86), uLook.x * (1.0 - 0.25 * p.a));
   float dist = length(vW - uCam);
   float fade = clamp(1.5 - dist / 55.0, 0.0, 1.0);
-  // natural playa: low-frequency warp breaks the crack grid, patches of smooth drifted dust vs. cracked crust,
-  // brightness/colour mottling at two scales, a second crack scale, and fine grit + specks (MOOP) up close
+  // natural playa: low-frequency warp breaks the tile, patches of smooth drifted dust vs. cracked crust,
+  // brightness/colour mottling at two scales, plates of slightly different tone, fine grit + specks up close
   vec4 m1 = texture2D(uDet, vW.xz * 0.0071 + vec2(0.13, 0.71));
   vec4 m2 = texture2D(uDet, vW.xz * 0.0023 + vec2(0.57, 0.29));
-  vec2 wv = (vec2(m1.g, m2.g) - 0.5) * 1.6;
+  // (a gentle warp: a strong one swirls the cracks into whorls where the noise is steep)
+  vec2 wv = (vec2(m1.g, m2.g) - 0.5) * 0.45;
   vec4 d1 = texture2D(uDet, vW.xz * uDetK.x + wv);
-  vec4 d2 = texture2D(uDet, vW.xz * uDetK.z);
-  vec4 d3 = texture2D(uDet, vW.xz * uDetK.x * 0.21 + 0.37 + wv * 0.4);
   vec4 d4 = texture2D(uDet, vW.xz * uDetK.x * 2.7 + wv.yx * 1.3 + 0.21);
-  float far = clamp((dist - 28.0) / 80.0, 0.0, 1.0);
-  float crust = smoothstep(0.26, 0.62, m2.g * 0.65 + m1.g * 0.35);   // 0 = drifted smooth dust, 1 = cracked crust
+  float crust = smoothstep(0.3, 0.66, m2.g * 0.65 + m1.g * 0.35);   // 0 = drifted smooth dust, 1 = cracked crust
+  // tyre ruts, bike tracks and footprints crush the crust into powder (no cracks, paler, a shallow dip)
+  vec2 tq = vec2(vW.x * 0.8 + vW.z * 0.6, vW.z * 0.8 - vW.x * 0.6) * (1.0 / 48.0);
+  vec4 tr = texture2D(uTrk, tq + vec2(0.31, 0.77));
+  float near = 1.0 - smoothstep(6.0, 20.0, dist);
+  float trk = clamp(tr.r * (1.0 - smoothstep(40.0, 120.0, dist)) + tr.g * 0.7 * (1.0 - smoothstep(15.0, 45.0, dist)) + tr.b * (1.0 - smoothstep(8.0, 25.0, dist)), 0.0, 1.0) * uLook.y * smoothstep(0.2, 0.45, m1.g + 0.25);
   // Filter fine crust by its screen footprint. Grazing views on a phone otherwise
   // turn the high-frequency cracks into a crawling grid even with MSAA enabled.
   float crustAA = fade;
 #ifdef BUMP
   vec2 footprint = fwidth(vW.xz * uDetK.x);
-  crustAA *= 1.0 - smoothstep(0.015, 0.065, max(footprint.x, footprint.y));
+  crustAA *= 1.0 - smoothstep(0.02, 0.09, max(footprint.x, footprint.y));
 #endif
-  float ck = mix(d1.r * crustAA, d3.r * 0.55, far) * mix(0.25, 1.0, crust) + d4.r * 0.35 * crustAA * crust;
-  alb *= 1.0 - ck * uDetK.y;
-  alb *= 1.0 + (d2.g - 0.5) * uDetK.w;
-  alb *= mix(0.9, 1.07, m2.g) * mix(0.96, 1.03, m1.g);
-  alb = mix(alb, alb * vec3(1.06, 1.03, 0.97), (1.0 - crust) * 0.6);   // dust drifts read paler and warmer
-  alb *= 0.95 + d1.b * 0.1 * fade;
+  float far = clamp((dist - 28.0) / 80.0, 0.0, 1.0);
+  // up close the crack lines; far away only their average (crack density darkens the crust a touch)
+  float ck = (d1.r * crustAA * mix(0.2, 1.0, crust) + d4.r * 0.22 * crustAA * crust) * (1.0 - trk) * uLook.z;
+  alb *= 1.0 - ck * uDetK.y * 1.15 - crust * far * uDetK.y * 0.12;
+  alb *= mix(0.9, 1.07, m2.g) * (1.0 + (m1.g - 0.5) * (uDetK.w + 0.07));   // mottling at two scales (m1 also serves the old mottle layer)
+  alb = mix(alb, alb * vec3(1.05, 1.03, 0.99), (1.0 - crust) * 0.6);   // dust drifts read paler and warmer
+  alb *= 0.94 + (d1.b - 0.5) * 0.16 * fade * crust + 0.06;              // plate-to-plate tone
+  alb *= 1.0 + trk * 0.03;
   vec4 g1 = texture2D(uDet, vW.xz * 1.9 + 0.43);
-  float near = 1.0 - smoothstep(6.0, 20.0, dist);
-  alb *= 1.0 - (step(0.988, g1.b) * 0.4 + (g1.b - 0.5) * 0.06) * near * uDetK.y * 3.0;
+  // specks of grit (MOOP): a sparse hash of the grain (B also carries plate tone, so a plain threshold would clump)
+  alb *= 1.0 - (step(0.994, fract(g1.b * 37.0)) * 0.25 + (g1.b - 0.5) * 0.06) * near * uDetK.y * 3.0;
   alb = bLin(alb);
 #ifdef BUMP
-  float hgt = mix(d1.a, d3.a, far) * mix(0.35, 1.0, crust) + d4.a * 0.3 * crust + (g1.b - 0.5) * 0.15 * near;
-  n = bBump(n, vW, hgt, mix(0.012 * crustAA, 0.025, far) * (1.0 - smoothstep(70.0, 170.0, dist)) * step(0.001, uDetK.y));
+  // (tracks only flatten the relief: an 8-bit track mask in the height itself bands into contour rings)
+  float hgt = d1.a * mix(0.3, 1.0, crust) + d4.a * 0.25 * crust + (g1.b - 0.5) * 0.12 * near;
+  n = bBump(n, vW, hgt, 0.028 * crustAA * (1.0 - smoothstep(70.0, 170.0, dist)) * step(0.001, uDetK.y) * uLook.z * (1.0 - 0.6 * trk));
 #endif
   float sh = bShadow(vW, n);
   vec3 c = bShade(alb, n, vW, 0.05, 0.0, sh);
@@ -4103,14 +4171,14 @@ void main(){
   vT = aBone; vC = aCol;
   gl_Position = uVP * vec4(p, 1.0);
 }`, `precision mediump float;
-uniform sampler2D uTex; uniform vec3 uFogC; uniform float uGlowK;
+uniform sampler2D uTex; uniform vec3 uFogC; uniform float uGlowK, uSprLit;
 varying vec2 vT; varying vec4 vC; varying float vF;
 void main(){
   vec4 c = texture2D(uTex, vT) * vC;
   if (c.a + c.r + c.g + c.b < 0.003) discard;
   vec3 rgb = mix(c.rgb, uFogC * c.a, vF);
 #ifdef HDR
-  gl_FragColor = vec4(pow(max(rgb, vec3(0.0)), vec3(2.2)) * (c.a < 0.004 ? uGlowK : 1.0), c.a);
+  gl_FragColor = vec4(pow(max(rgb, vec3(0.0)), vec3(2.2)) * (c.a < 0.004 ? uGlowK : uSprLit), c.a);
 #else
   gl_FragColor = vec4(rgb, c.a);
 #endif
@@ -4183,15 +4251,17 @@ void main(){
   for (int j = -1; j <= 2; j++) for (int i = -1; i <= 2; i++) c += texture2D(uSrc, vUV + vec2(float(i) - 0.5, float(j) - 0.5) * uTx);
   gl_FragColor = c / 16.0;
 }`, ['aPos']);
-    // god rays: radial blur of bright sky pixels toward the sun's screen position
+    // god rays: radial blur of bright sky pixels toward the sun's screen position.
+    // Each sample is soft-compressed: the HDR sky around a low sun reaches 5-40, and summing that raw used to
+    // lay an orange veil over the whole screen (Brady's "sun rays wash everything out" report, World 1 / Gate Road).
     P.rays = this.program(VS, `precision highp float; varying vec2 vUV; uniform sampler2D uSrc, uDepth; uniform vec2 uSunUV; uniform float uAsp;
 void main(){
   vec2 dv = (uSunUV - vUV) / 28.0;
   vec2 uv = vUV; float w = 1.0; vec3 acc = vec3(0.0);
   for (int i = 0; i < 28; i++) {
     float sky = step(0.99999, texture2D(uDepth, uv).r);
-    vec3 c = texture2D(uSrc, uv).rgb;
-    acc += max(c - vec3(0.9), vec3(0.0)) * sky * w;
+    vec3 b = max(texture2D(uSrc, uv).rgb - vec3(1.0), vec3(0.0));
+    acc += b / (1.0 + b * 0.3) * sky * w;
     w *= 0.955; uv += dv;
   }
   gl_FragColor = vec4(acc / 28.0, 1.0);
@@ -4205,6 +4275,7 @@ uniform vec4 uDof;    // x focus (m), y aperture, z -, w on
 uniform vec4 uNF;
 uniform vec4 uNoFx;   // a rect (uv) without ssao/dof (dialogue portrait)
 uniform vec3 uRaysC, uGrade;
+uniform vec4 uTone;   // split tone: x warm highlights, y cool shadows (0 = off)
 float lin(float d){ float z = d * 2.0 - 1.0; return 2.0 * uNF.x * uNF.y / (uNF.y + uNF.x - z * (uNF.y - uNF.x)); }
 float h2(vec2 p){ p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
 vec3 bAces(vec3 c) { return clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0); }
@@ -4238,7 +4309,16 @@ void main(){
     c *= mix(1.0, ao, uK.z * (1.0 - smoothstep(0.8, 2.5, lum)));
   }
   c += texture2D(uBloom, uv).rgb * uK.y;
-  if (uK.w > 0.0) c += texture2D(uRays, uv).rgb * uRaysC * uK.w;
+  if (uK.w > 0.0) {
+    // god rays, kept from washing the scene out: shafts are light scattered in the air between the camera and a
+    // surface, so near things (Brady, cars, signs) get little of it; they never pile onto already-bright pixels;
+    // and the total has a soft ceiling, so a low sun reads as a warm glow, not a white-out.
+    vec3 r = texture2D(uRays, uv).rgb * uRaysC * uK.w;
+    float zr = dep >= 0.99999 ? 1.0 : mix(0.25, 1.0, smoothstep(8.0, 120.0, lin(dep)));
+    float lc = dot(c, vec3(0.3, 0.59, 0.11));
+    r *= zr / (1.0 + lc);
+    c += r / (1.0 + r * 1.3);
+  }
 #ifdef HDR
   c = bAces(c * uK.x);
   c = pow(c, vec3(1.0 / 2.2));
@@ -4247,6 +4327,11 @@ void main(){
   float l = dot(c, vec3(0.3, 0.59, 0.11));
   c = mix(vec3(l), c, uGrade.x);
   c = mix(c, c * c * (3.0 - 2.0 * c), uGrade.y);
+  if (uTone.x + uTone.y > 0.0) {
+    // a film-like split tone: cool shadows, warm highlights (gold by day; deep blue nights with warm lamps)
+    float lt = dot(c, vec3(0.3, 0.59, 0.11));
+    c *= mix(mix(vec3(1.0), vec3(0.9, 0.97, 1.1), uTone.y), mix(vec3(1.0), vec3(1.06, 1.0, 0.9), uTone.x), smoothstep(0.08, 0.7, lt));
+  }
   vec2 vq = uv - 0.5;
   c *= 1.0 - dot(vq, vq) * uGrade.z;
   c += (h2(gl_FragCoord.xy + fract(t) * 61.0) - 0.5) / 255.0;
@@ -4659,6 +4744,14 @@ class BurnsRenderer {
     if (u.uPL) gl.uniform4fv(u.uPL, this.pl.subarray(0, (BurnsGL.Q ? BurnsGL.Q.npl : 4) * 4));
     if (u.uPC) gl.uniform3fv(u.uPC, this.pc.subarray(0, (BurnsGL.Q ? BurnsGL.Q.npl : 4) * 3));
     if (u.uNPL) gl.uniform1i(u.uNPL, this.npl);
+    if (u.uDust) {
+      // dust tinted like this world's playa (its ground colour, as the ground shader calibrates it)
+      const gb = world && world.ground && world.ground.base, dk = BURNS_LOOK.dust || 0;
+      const gm = BurnsWorld._detT && BurnsWorld._detT.tex && BurnsWorld._detT.gen === BurnsGL.gen ? BURNS_LOOK.grime || 0 : 0;
+      if (u.uDetM) { gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, gm > 0 ? BurnsWorld._detT.tex : BurnsGL.white); gl.uniform1i(u.uDetM, 7); gl.activeTexture(gl.TEXTURE0); }
+      if (gb && dk > 0) { const l = 0.3 * gb[0] + 0.59 * gb[1] + 0.11 * gb[2], a = BURNS_LOOK.alkali || 0; gl.uniform3f(u.uDustC, Math.pow(lerp(gb[0], l * 1.1, a), 2.2), Math.pow(lerp(gb[1], l, a), 2.2), Math.pow(lerp(gb[2], l * 0.86, a), 2.2)); gl.uniform4f(u.uDust, dk, 0.8, gm, 0); }
+      else gl.uniform4f(u.uDust, 0, 1, gm, 0);
+    }
     if (u.uLm) {
       const lm = world && world.lightmap;
       if (lm) gl.uniform4f(u.uLm, lm.x0, lm.z0, 1 / lm.w, 1 / lm.d); else gl.uniform4f(u.uLm, 0, 0, 0, 0);
@@ -4743,7 +4836,9 @@ class BurnsRenderer {
   }
   sky(env) {
     const gl = BurnsGL.gl, p = BurnsGL.progs.sky, u = p.u, B = this.B;
-    gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    // depth-tested at the far plane without writing depth: drawn after the opaque scene it shades only the pixels
+    // nothing covers (Burning Man draws it after the ground and buildings); drawn first it covers everything as before
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
     gl.useProgram(p.p);
     gl.bindBuffer(gl.ARRAY_BUFFER, BurnsGL.fsBuf); BurnsGL.enable(1); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
     gl.uniform3f(u.uF, B.fx, B.fy, B.fz); gl.uniform3f(u.uR, B.rx, B.ry, B.rz); gl.uniform3f(u.uU, B.ux, B.uy, B.uz);
@@ -4759,6 +4854,8 @@ class BurnsRenderer {
     if (u.uAtm) gl.uniform4f(u.uAtm, env.scatter === undefined ? 1 : env.scatter, env.milkyway === undefined ? 1 : env.milkyway, this.hdr ? (env.sunHDR || 7) : 0, env.belt === undefined ? 1 : env.belt);
     if (u.uExp) gl.uniform4f(u.uExp, env.exposure || 1, 0, 0, 1);
     gl.uniform1f(u.uTime, env.time || 0); gl.uniform1f(u.uHaze, env.haze); gl.uniform1f(u.uTrip, env.trip || 0);
+    const LK = BURNS_LOOK;
+    if (u.uSkyL) gl.uniform4f(u.uSkyL, env.skyGrad !== undefined ? env.skyGrad : LK.skyGrad, env.hazeBand || LK.hazeBand, env.ridges !== undefined ? env.ridges : LK.ridges, 0);
     this.probe(env);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     this.stats.draws++;
@@ -4793,7 +4890,10 @@ class BurnsRenderer {
     gl.uniform3fv(u.uGround, G.base);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, BurnsGL.tex(G.paintT)); gl.uniform1i(u.uPaint, 2);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, BurnsGL.tex(G.detT)); gl.uniform1i(u.uDet, 3);
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, G.trkT ? BurnsGL.tex(G.trkT) : BurnsGL.black); gl.uniform1i(u.uTrk, 6);
     gl.activeTexture(gl.TEXTURE0);
+    const LK = BURNS_LOOK, gk = G.look || {};
+    gl.uniform4f(u.uLook, gk.alkali !== undefined ? gk.alkali : LK.alkali, gk.tracks !== undefined ? gk.tracks : LK.tracks, gk.cracks !== undefined ? gk.cracks : LK.cracks, 0);
     for (const g of G.geos) {
       BurnsGL.geo(g);
       gl.bindBuffer(gl.ARRAY_BUFFER, g.vbo); BurnsGL.layoutGround();
@@ -4962,6 +5062,9 @@ class BurnsRenderer {
     gl.uniform4f(u.uFog, env.fogD, env.fogH, env.fogE, env.fogMax); gl.uniform3fv(u.uFogC, env.fogCol);
     gl.uniform1f(u.uFlat, isFlat ? 1 : 0);
     if (u.uGlowK) gl.uniform1f(u.uGlowK, this.hdr ? 1.25 + 1.6 * (this.night || 0) : 1);
+    // alpha sprites (dust, smoke, petals) are unlit: the look brings them up to the daylight the ground gets, so a dust
+    // puff doesn't read as a dark smudge on the sunlit playa (black blob shadows are unaffected)
+    if (u.uSprLit) { const L = this.lin, kl = 0.3 * L.key[0] + 0.59 * L.key[1] + 0.11 * L.key[2], al = 0.3 * L.sky[0] + 0.59 * L.sky[1] + 0.11 * L.sky[2]; gl.uniform1f(u.uSprLit, this.hdr && BURNS_LOOK.alkali > 0 ? clamp(0.55 * kl + 0.6 * al, 1, 1.7) : 1); }
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, BurnsGL.tex(spriteT)); gl.uniform1i(u.uTex, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, BurnsGL.spriteBuf);
     const q = Math.min(n, BurnsGL.MAXQ);
@@ -5179,6 +5282,8 @@ class BurnsRenderer {
       const rc = this.lin.sun; gl.uniform3f(u.uRaysC, 0.55 + rc[0] * 0.4, 0.5 + rc[1] * 0.4, 0.45 + rc[2] * 0.4);
       const gr = fx.grade || env.grade || [1.08, 0.12, 0.32];
       gl.uniform3f(u.uGrade, gr[0], gr[1], gr[2]);
+      const td = BURNS_LOOK.toneDay, tn = BURNS_LOOK.toneNight;
+      if (u.uTone) gl.uniform4f(u.uTone, lerp(td[0], tn[0], night), lerp(td[1], tn[1], night), 0, 0);
     });
     gl.activeTexture(gl.TEXTURE0);
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.enable(gl.CULL_FACE);
@@ -6647,7 +6752,9 @@ Object.assign(BurnsSkinActor, {
   },
   // an actor of the play scene (type 'chinka'); far actors keep the procedural LOD
   drawActor(g, R, a) {
-    if (a.type !== 'chinka' || (a._d2 !== undefined && a._d2 > BURNS_SKINACTOR.LOD_D2)) return false;
+    // everyone else near the camera: the realistic cast (41_burns_cast.js, Burning Man only), when its kit is there
+    if (a.type !== 'chinka') return typeof BurnsCast !== 'undefined' ? BurnsCast.drawActor(g, R, a) : false;
+    if (a._d2 !== undefined && a._d2 > BURNS_SKINACTOR.LOD_D2) return false;
     return this.draw(g, R, 'chinka', a.ch);
   },
   // an Art Cart driver (race or showroom): car = { bones, M }, ch = the driver's BurnsChar already placed by cartPoseDriver
@@ -6839,6 +6946,13 @@ const BurnsSkinPBR = {
       const X = pr.extras || {}; if (X.burns_lod !== undefined) return clamp(X.burns_lod | 0, 0, 2);
       const N = nodes[ni], s = (N.name || '') + ' ' + ((J.meshes[N.mesh] || {}).name || '') + ' ' + (X.burns_name || ''); const m = /_lod(\d)/i.exec(s); return m ? Math.min(2, +m[1]) : 0;
     };
+    // a kit file (the cast) holds many parts: opts.parts (a Set of base part names, no _LODn suffix) builds a character
+    // from a subset; opts.tint { part: [r, g, b] } multiplies each part's colour (linear); opts.pattern { part: { ch, col } }
+    // marks a part whose COLOR_0 is a mask set (R/G/B): channel ch blends toward col (linear multiplier), ch < 0 ignores it; opts.texShare (an object)
+    // shares the decoded textures between characters built from the same doc; opts.clipPrefix ('F_') keeps only that
+    // armature's actions, prefix removed. Part names come from the node or the build's extras.burns_name (gltfpack drops
+    // skinned mesh names: tools/hero_glb.js).
+    const partOf = (ni, pr) => { const X = (pr && pr.extras) || {}, nm = (X.burns_name ? X.burns_name.split('|')[0] : '') || nodes[ni].name || ''; return nm.replace(/_lod\d$/i, ''); };
     const meshNodes = [];
     nodes.forEach((N, ni) => { if (N.mesh !== undefined && N.skin === si) meshNodes.push({ ni }); });
     if (!meshNodes.length) throw new Error('BurnsSkinPBR: skin ' + si + ' has no meshes');
@@ -6855,7 +6969,10 @@ const BurnsSkinPBR = {
       if (ti === undefined || ti < 0) return null;
       const img = imgOf(ti); if (img < 0 || !J.images[img]) return null;
       const t = J.textures[ti], S = t.sampler !== undefined ? (J.samplers || [])[t.sampler] || {} : {}, repeat = S.wrapS !== 33071 && S.wrapT !== 33071, key = img + (repeat ? 'r' : 'c');
-      if (!texIdx[key]) { texIdx[key] = this.makeTex(D, img, repeat, srgb); textures.push(texIdx[key]); }
+      if (!texIdx[key]) {
+        const sh = opts.texShare; texIdx[key] = sh ? sh[key] || (sh[key] = this.makeTex(D, img, repeat, srgb)) : this.makeTex(D, img, repeat, srgb);
+        textures.push(texIdx[key]);
+      }
       return texIdx[key];
     };
     // materials: factors and kinds go into the vertices; what must match to share a draw goes into the key
@@ -6876,9 +6993,10 @@ const BurnsSkinPBR = {
       for (const m of meshNodes) {
         for (const pr of (J.meshes[nodes[m.ni].mesh] || {}).primitives || []) {
           if (lodOf(m.ni, pr) !== L) continue;
+          if (opts.parts && !opts.parts.has(partOf(m.ni, pr))) continue;
           if ((pr.mode !== undefined && pr.mode !== 4) || pr.attributes.POSITION === undefined || pr.attributes.JOINTS_0 === undefined) continue;
           const nv = BurnsGLTF.accessor(D, pr.attributes.POSITION).count, ni = pr.indices !== undefined ? BurnsGLTF.accessor(D, pr.indices).count : nv;
-          prims.push({ node: m.ni, pr, nv, ni, I: info(pr.material === undefined ? -1 : pr.material) });
+          prims.push({ node: m.ni, pr, nv, ni, I: info(pr.material === undefined ? -1 : pr.material), tint: opts.tint ? opts.tint[partOf(m.ni, pr)] || null : null, pat: opts.pattern ? opts.pattern[partOf(m.ni, pr)] : undefined });
         }
       }
       if (!prims.length) { lods[L] = null; continue; }
@@ -6902,14 +7020,16 @@ const BurnsSkinPBR = {
     skin.names.forEach((nm, k) => { jointOf[nm] = k; });
     const n = nodes.length, nodeIndexOf = i => (i >= 0 && i < n ? i : -1);
     const asset = {
-      name: opts.name || (J.asset && J.asset.extras && J.asset.extras.name) || 'skinned', nb, nodes: nodes.map(N => ({ name: N.name || '' })),
+      name: opts.name || (J.asset && J.asset.extras && J.asset.extras.name) || 'skinned', nb, sharedTex: !!opts.texShare, nodes: nodes.map(N => ({ name: N.name || '' })),
       parent: Sk.parent, order: Sk.order, rest: Sk.rest, jointSlots, jointOf, jointNames: skin.names, inverseBind: ib, clips: {}, clipNames: [],
       tris: lods[0].tris, nv: lods[0].nv, extras: Object.assign({}, D.sceneExtras || {}, nodes[ref].extras || {}),
       textured: true, lods, textures, face: null, owner: opts.owner || null
     };
     const clipDefs = BurnsGLTF.clips(D), face = {};
-    for (const nm in clipDefs) {
-      const c = new BurnsClip(clipDefs[nm], nodeIndexOf);
+    const cp = opts.clipPrefix || '';
+    for (const nm0 in clipDefs) {
+      if (cp && nm0.indexOf(cp) !== 0) continue;
+      const nm = nm0.slice(cp.length), c = new BurnsClip(clipDefs[nm0], nodeIndexOf);
       if (/^face_/i.test(nm)) face[nm.slice(5).toLowerCase()] = c; else { asset.clips[nm] = c; asset.clipNames.push(nm); }
     }
     if (Object.keys(face).length) asset.face = this.facePoses(asset, face);
@@ -6938,7 +7058,7 @@ const BurnsSkinPBR = {
     asset.geo = { skinPbr: asset, count: lods[0].tris * 3, nv: lods[0].nv, stride: BURNS_SKINPBR.STRIDE, weighted: true, bounds: asset.bounds };
     // decode the textures now, at the current tier's size
     const size = BurnsGL.gl ? this.texSize() : 2048;
-    asset.texReady = Promise.all(textures.map(T => this.decode(T, size))).then(() => asset);
+    asset.texReady = Promise.all(textures.map(T => T.pending || (T.bm || T.tex ? null : this.decode(T, size)))).then(() => asset);
     this.assets.push(asset);
     return asset;
   },
@@ -6981,7 +7101,10 @@ const BurnsSkinPBR = {
         if (u < -0.001 || u > 1.001 || v < -0.001 || v > 1.001) uvOut++;
         u16[o / 2 + 10] = Math.round(clamp(u, 0, 1) * 65535); u16[o / 2 + 11] = Math.round(clamp(v, 0, 1) * 65535);
         let r = bc[0], gg = bc[1], bl = bc[2], ca = 1;
-        if (col) { r *= BurnsGLTF.comp(col, k, 0); gg *= BurnsGLTF.comp(col, k, 1); bl *= BurnsGLTF.comp(col, k, 2); if (col.n === 4) ca = BurnsGLTF.comp(col, k, 3); }
+        if (P.tint) { r *= P.tint[0]; gg *= P.tint[1]; bl *= P.tint[2]; }
+        if (col && P.pat !== undefined) {   // a pattern-mask part (opts.pattern): its colour channels are masks, not colours
+          if (P.pat && P.pat.ch >= 0) { const w = clamp(BurnsGLTF.comp(col, k, P.pat.ch), 0, 1), c2 = P.pat.col; r += (bc[0] * c2[0] - r) * w; gg += (bc[1] * c2[1] - gg) * w; bl += (bc[2] * c2[2] - bl) * w; }
+        } else if (col) { r *= BurnsGLTF.comp(col, k, 0); gg *= BurnsGLTF.comp(col, k, 1); bl *= BurnsGLTF.comp(col, k, 2); if (col.n === 4) ca = BurnsGLTF.comp(col, k, 3); }
         u8[o + 24] = BurnsGLTF.srgb8(r); u8[o + 25] = BurnsGLTF.srgb8(gg); u8[o + 26] = BurnsGLTF.srgb8(bl); u8[o + 27] = Math.round(ea * ca);
         // joints + weights, normalised to sum 255 (as §6.9)
         let sum = 0;
@@ -7053,10 +7176,12 @@ const BurnsSkinPBR = {
   release(asset) {
     if (!asset || !asset.lods) return;
     for (const L of asset.lods) if (L) for (const p of L.parts) BurnsGL.freeGeo(p.geo);
-    for (const T of asset.textures) { this.freeTex(T); T.blob = null; T.failed = true; }
+    if (!asset.sharedTex) for (const T of asset.textures) { this.freeTex(T); T.blob = null; T.failed = true; }   // shared kit textures: their owner frees them (releaseShared)
     const i = this.assets.indexOf(asset); if (i >= 0) this.assets.splice(i, 1);
     if (typeof BurnsSkin !== 'undefined' && BurnsSkin.assets[asset.name] === asset) delete BurnsSkin.assets[asset.name];
   },
+  // the textures a kit shares between the characters built from it (opts.texShare of build)
+  releaseShared(share) { if (share) for (const k in share) { const T = share[k]; this.freeTex(T); T.blob = null; T.failed = true; delete share[k]; } },
   // GPU memory of a textured asset (textures at their uploaded size with mips, plus the vertex/index buffers)
   memory(asset) {
     const tex = asset.textures.map(T => ({ name: T.name, w: T.w, h: T.h, mb: +(T.bytes / 1048576).toFixed(2) }));
@@ -7151,7 +7276,7 @@ void main(){
   }
 #endif
   float nv = max(dot(n, v), 0.02);
-  vec3 em = bLin(texture2D(uEm, vUV).rgb) * uEmF * (vC.a * 3.0);
+  vec3 em = bLin(texture2D(uEm, vUV).rgb) * uEmF * bLin(vC.rgb) * (vC.a * 3.0);   // the vertex colour tints the glow too (one emissive kit part, any colour)
   float e = clamp(max(em.r, max(em.g, em.b)) * 0.8, 0.0, 1.0);
   float sh = mix(bShadow(vW, N), 1.0, step(0.6, e));
   // diffuse: skin wraps red furthest and its shadow edge turns red (pre-integrated look); hair wraps softly
@@ -7336,6 +7461,8 @@ class BurnsFace {
   constructor(asset) {
     this.poses = asset.face; this.w = {}; this.set_ = {}; this.auto = true;
     for (const k in this.poses) this.w[k] = 0;
+    // a resting expression from the file (scene extra burns_smile: 0..1, e.g. Chinka's warm smile); none = neutral
+    const rs = +((asset.extras || {}).burns_smile) || 0; if (rs > 0 && this.poses.smile) this.w.smile = clamp(rs, 0, 1);
     this.seed = (asset.name.length * 7919 + 13) >>> 0; this.next = this.rand(1, 3); this.blinkT = -1; this.talkT = 0; this.talking = false; this.ph = 0;
   }
   rand(a, b) { this.seed = (this.seed * 1664525 + 1013904223) >>> 0; return a + (b - a) * (this.seed / 4294967296); }
@@ -7849,6 +7976,13 @@ const BURNS_ATLAS = {
   // backdrop alone still reads as a photo if anything fails.
   bakePhoto(R) {
     if (this.photoBaked || !this.canvas || !R) return;
+    // the photo shows the same Chinka as the game: wait (a few seconds of frames at most) for the realistic model and
+    // its textures; if they never come (no file, file://, the swap switched off) the procedural Chinka is used
+    const SA = typeof BurnsSkinActor !== 'undefined' ? BurnsSkinActor : null, A = SA && SA.assets && SA.assets.chinka;
+    if (SA && !SA.off() && (!SA.ready || (A && A.texReady && !A._texDone))) {
+      if (A && A.texReady && !A._texHook) { A._texHook = true; A.texReady.then(() => { A._texDone = true; }, () => { A._texDone = true; }); }
+      if ((this._photoWait = (this._photoWait || 0) + 1) < 480) return;
+    }
     this.photoBaked = true;
     let img = null;
     try {
@@ -7856,7 +7990,7 @@ const BURNS_ATLAS = {
       ch.yaw = 0.32; ch.play('wave', null, true); ch.animT = 0.16; ch.update(0); ch.compute();   // hand up, big smile
       const env = Object.assign(BurnsEnv.build('dusk', 'dusk', 0, {}, 0), { fogD: 0, trip: 0, dust: 0, exposure: 1, emB: 1.3,
         keyDir: [-0.42, 0.52, 0.74], keyCol: [0.96, 0.78, 0.62], sky: [0.6, 0.48, 0.78], gnd: [0.7, 0.48, 0.4], rimCol: [1.0, 0.62, 0.5] });
-      img = R.bakeImage(312, 324, { x: 0.42, y: 1.5, z: 2.75, tx: 0, ty: 1.34, tz: 0, fov: 0.5 }, env, RR => RR.skin(model.geo, ch.bones, ch.nb, null, ch.face, 0.8), this.reg(12.5, 844.5, 103, 107));
+      img = R.bakeImage(312, 324, { x: 0.42, y: 1.5, z: 2.75, tx: 0, ty: 1.34, tz: 0, fov: 0.5 }, env, RR => (SA && SA.draw(null, RR, 'chinka', ch, null, 0.8)) || RR.skin(model.geo, ch.bones, ch.nb, null, ch.face, 0.8), this.reg(12.5, 844.5, 103, 107));
       BurnsGL.freeGeo(model.geo);   // re-uploaded on demand by worlds that show her
     } catch (e) { console.warn('burns: Chinka photo bake failed', e); img = null; }
     if (!img) return;
@@ -11135,6 +11269,26 @@ const BurnsProps = {
     m.pop();
     return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.1, hz: 1.1, y0: 0, y1: 1.0 }], lights: [], top: 1.0 };
   },
+  // a dome tent: rounded body, a darker door flap, two guy lines and a lantern by the door (o.col, o.lantern).
+  // The Blender model (tools/blender/bm_tent.py, 'domeTent' in 41_burns_glbprops.js) replaces it when loaded.
+  domeTent(m, o) {
+    o = o || {}; const col = o.col || '#f4f2ee';
+    m.color(col).shine(1); m.ellipsoid(0, 0, 0, 1.5, 1.25, 1.2, m.lo ? { seg: 7, rings: 3 } : { seg: 12, rings: 5 }); m.shine(0);
+    m.color('#2a2a34'); m.ellipsoid(0, 0.02, 1.08, 0.55, 0.85, 0.16, { seg: 8, rings: 3 });
+    if (!m.lo) { m.color('#e8e8ec'); m.limb(-1.4, 0.7, 0, -2.2, 0, 0, 0.012, 0.012, { seg: 3, ends: false }); m.limb(1.4, 0.7, 0, 2.2, 0, 0, 0.012, 0.012, { seg: 3, ends: false }); }
+    if (o.lantern !== false) { m.color('#ffe6c0', 1); m.ball(0.75, 0.9, 1.15, 0.09, { seg: 6, rings: 4 }); m.emissive(0); }
+    return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.4, hz: 1.1, y0: 0, y1: 1.2 }], lights: [], top: 1.2 };
+  },
+  // the Esplanade lamp post: a tall wooden pole with a lantern on a crook toward +Z (the city's ow_lamp). The Blender
+  // model (tools/blender/bm_lamp.py, 'lampPost' in 41_burns_glbprops.js) replaces it when loaded.
+  lampPost(m) {
+    m.color('#6a4a32'); m.roundBox(0, 3.4, 0, 0.18, 6.8, 0.18, 0.04, { k: 1, m: 1 });
+    m.limb(0, 6.6, 0, 0, 6.85, 0.55, 0.05, 0.05, { seg: 5 });
+    m.color('#3a2a1e'); m.box(0, 0.05, 0, 0.6, 0.1, 0.6);
+    m.color('#ffc070', 1); m.roundBox(0, 6.35, 0.6, 0.32, 0.42, 0.32, 0.06, { k: 1, m: 1 }); m.emissive(0);
+    m.color('#2a2a30'); m.box(0, 6.6, 0.6, 0.38, 0.06, 0.38);
+    return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.16, y0: 0, y1: 6.8 }] };
+  },
   chair(m, o) {
     o = o || {}; const col = o.col || '#2a6ac8';
     m.color('#9a9aa2'); for (const [x, z] of [[0.25, 0.25], [-0.25, 0.25], [0.25, -0.25], [-0.25, -0.25]]) m.box(x, 0.22, z, 0.03, 0.44, 0.03);
@@ -11853,7 +12007,9 @@ class BurnsWorld {
     this.paintPools(this.lights);
     this.lightmap = { T: { src: this.lightC, opts: {} }, x0: f.x0, z0: f.z0, w: f.w, d: f.d };
     this.ground.paintT = { src: this.paintC, opts: { mips: true, premult: true, aniso: 8 } };
-    this.ground.detT = { src: BurnsWorld.detailTexture(), opts: { mips: true, repeat: true, aniso: 8 } };
+    // the crust and track sheets are shared by every world (one GPU texture each, never freed)
+    this.ground.detT = BurnsWorld._detT || (BurnsWorld._detT = { src: BurnsWorld.detailTexture(), opts: { mips: true, repeat: true, aniso: 8 } });
+    this.ground.trkT = BurnsWorld._trkT || (BurnsWorld._trkT = { src: BurnsWorld.trackTexture(), opts: { mips: true, repeat: true, aniso: 8 } });
     this.minimap = this.buildMinimap();
   }
   buildGround() {
@@ -11888,7 +12044,7 @@ class BurnsWorld {
     this.ground = {
       geos, px0: pf.x0, pz0: pf.z0, pw: pf.w, pd: pf.d,
       base: burnsRGBf(g.base || '#c9a27e'), crackScale: g.crackScale || 0.16, crackK: g.crack === undefined ? 0.28 : g.crack,
-      mottleScale: g.mottleScale || 0.012, mottleK: g.mottle === undefined ? 0.35 : g.mottle
+      mottleScale: g.mottleScale || 0.012, mottleK: g.mottle === undefined ? 0.35 : g.mottle, look: g.look || null
     };
   }
   buildMinimap() {
@@ -11905,6 +12061,107 @@ class BurnsWorld {
   }
   static detailTexture() {
     if (BurnsWorld._det) return BurnsWorld._det;
+    try { BurnsWorld._det = BurnsWorld.playaTexture(); return BurnsWorld._det; } catch (e) { console.warn('burns: playa texture', e); }
+    return BurnsWorld.detailTextureOld();
+  }
+  /* The playa's alkali crust, tileable 512 px (one tile = 1 / crackScale metres, 6.25 m by default):
+     R crack mask: a wobbly Voronoi network of plates with uneven widths (some cracks nearly healed),
+       subdivided by fainter, thinner second-generation cracks
+     G low-frequency mottling (also the shader's crust / drifted-dust mask)
+     B per-plate tone + fine grain (the shader varies brightness plate by plate)
+     A height (0.5..1): flat plates at slightly different levels, curled lips beside each crack, the crack itself deep */
+  static playaTexture() {
+    const N = 512, c = makeCanvas(N, N), x = c.getContext('2d'), img = x.createImageData(N, N), D = img.data;
+    const H = BurnsM.hash, rng = mulberry32(1234);
+    // tileable value noise, period N; the lattice of each cell size is hashed once into a table (this runs per texel)
+    const lat = {};
+    const vn = (X, Y, cell) => {
+      const p = N / cell; let L = lat[cell];
+      if (!L) { L = lat[cell] = new Float32Array(p * p); for (let j = 0; j < p; j++) for (let i = 0; i < p; i++) L[j * p + i] = H(i * 131 + j * 977 + cell * 7); }
+      const u = X / cell, v = Y / cell, a = Math.floor(u), b = Math.floor(v), fu = u - a, fv = v - b;
+      const a0 = ((a % p) + p) % p, b0 = ((b % p) + p) % p, a1 = (a0 + 1) % p, b1 = (b0 + 1) % p;
+      const su = fu * fu * (3 - 2 * fu), sv = fv * fv * (3 - 2 * fv);
+      const r0 = L[b0 * p + a0] + (L[b0 * p + a1] - L[b0 * p + a0]) * su, r1 = L[b1 * p + a0] + (L[b1 * p + a1] - L[b1 * p + a0]) * su;
+      return r0 + (r1 - r0) * sv;
+    };
+    // jittered seed grids (fully jittered: plates of uneven size); level 1 ~ 0.55 m plates, level 2 subdivides them
+    const grid = (G, seed) => { const P = new Float32Array(G * G * 2), r = mulberry32(seed); for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { P[(j * G + i) * 2] = (i + 0.08 + r() * 0.84) * N / G; P[(j * G + i) * 2 + 1] = (j + 0.08 + r() * 0.84) * N / G; } return P; };
+    const G1 = 11, G2 = 27, P1 = grid(G1, 7), P2 = grid(G2, 11);
+    // nearest two seeds -> distance to their bisector (true crack distance) and the two cell ids
+    const vor = (X, Y, G, P, out) => {
+      const cs = N / G, ci = Math.floor(X / cs), cj = Math.floor(Y / cs);
+      let d1 = 1e9, d2 = 1e9, a1x = 0, a1y = 0, a2x = 0, a2y = 0, id1 = 0, id2 = 0;
+      for (let oj = -1; oj <= 1; oj++) for (let oi = -1; oi <= 1; oi++) {
+        const ii = ci + oi, jj = cj + oj, wi = ((ii % G) + G) % G, wj = ((jj % G) + G) % G, k = (wj * G + wi) * 2;
+        const px = P[k] + (ii - wi) * cs, py = P[k + 1] + (jj - wj) * cs, dx = X - px, dy = Y - py, d = dx * dx + dy * dy;
+        if (d < d1) { d2 = d1; a2x = a1x; a2y = a1y; id2 = id1; d1 = d; a1x = px; a1y = py; id1 = wj * G + wi; }
+        else if (d < d2) { d2 = d; a2x = px; a2y = py; id2 = wj * G + wi; }
+      }
+      const ex = a2x - a1x, ey = a2y - a1y, el = Math.hypot(ex, ey) || 1;
+      out[0] = (d2 - d1) / (2 * el); out[1] = id1; out[2] = id2; out[3] = Math.sqrt(d1);
+      return out;
+    };
+    const o1 = [0, 0, 0, 0], o2 = [0, 0, 0, 0];
+    for (let y = 0; y < N; y++) for (let X = 0; X < N; X++) {
+      // wobble the crack lines (real cracks wander), then the two crack generations
+      const wx = (vn(X, y, 32) - 0.5) * 9 + (vn(X + 91, y, 8) - 0.5) * 2.4, wy = (vn(X, y + 57, 32) - 0.5) * 9 + (vn(X, y + 33, 8) - 0.5) * 2.4;
+      vor(X + wx, y + wy, G1, P1, o1);
+      vor(X + wx * 0.6, y + wy * 0.6, G2, P2, o2);
+      const pa = Math.min(o1[1], o1[2]), pb = Math.max(o1[1], o1[2]), eh = H(pa * 1009 + pb * 31 + 5);
+      // primary crack: width 0.7..2.6 px (2..6 cm), a few edges almost healed over
+      const w1 = (0.7 + 1.9 * eh * eh) * (eh < 0.1 ? 0.35 : 1), k1 = eh < 0.1 ? 0.45 : 1;
+      const cr1 = clamp(1 - (o1[0] - w1 * 0.5) / 1.1, 0, 1) * k1;
+      // second generation: thinner, fainter, only across part of each plate (they die out mid-plate)
+      const qa = Math.min(o2[1], o2[2]), qb = Math.max(o2[1], o2[2]), qh = H(qa * 613 + qb * 17 + 9);
+      const reach = clamp((vn(X + 17, y + 71, 16) - 0.35) * 3, 0, 1) * (qh > 0.35 ? 1 : 0);
+      const cr2 = clamp(1 - (o2[0] - 0.35) / 0.9, 0, 1) * 0.55 * reach * clamp(o1[0] / 4 - 0.4, 0, 1);
+      const crack = Math.max(cr1, cr2);
+      // height: plate level (per plate), a raised curled lip just beside the crack, a gentle dish toward the plate centre
+      const plate = H(o1[1] * 7 + 3), e = o1[0];
+      const lip = Math.exp(-Math.pow((e - w1 * 0.5 - 1.8) / 1.6, 2)) * (0.12 + 0.18 * eh);
+      const dish = clamp(e / 22, 0, 1) * 0.05;
+      const hgt = clamp(0.62 + (plate - 0.5) * 0.12 + lip - dish + (vn(X, y, 4) - 0.5) * 0.05 - 0.6 * cr1 - 0.3 * cr2, 0, 1);
+      const tone = clamp(0.5 + (plate - 0.5) * 0.55 + (H(o1[1] * 3 + 1) - 0.5) * 0.15, 0, 1);
+      const o = (y * N + X) * 4;
+      D[o] = crack * 255;
+      D[o + 1] = (vn(X, y, 64) * 0.55 + vn(X, y, 32) * 0.3 + vn(X + 7, y + 3, 16) * 0.15) * 255;
+      D[o + 2] = clamp(tone * 0.75 + rng() * 0.25, 0, 1) * 255;
+      D[o + 3] = 128 + Math.round(hgt * 127);   // alpha stays >= 0.5: a canvas stores premultiplied colour, so a low alpha would wipe R, G and B
+    }
+    x.putImageData(img, 0, 0);
+    return c;
+  }
+  /* Tyre ruts, bike tracks and footprints across the playa: a tileable 512 px sheet (one tile = 48 m), drawn once.
+     R car ruts (pairs, 1.6 m apart), G bike tracks (single wandering lines), B footprints. */
+  static trackTexture() {
+    if (BurnsWorld._trk) return BurnsWorld._trk;
+    const N = 512, S = N / 48, c = makeCanvas(N, N), x = c.getContext('2d'), rng = mulberry32(4242);
+    x.fillStyle = '#000'; x.fillRect(0, 0, N, N);
+    x.globalCompositeOperation = 'lighter'; x.lineCap = 'round'; x.lineJoin = 'round';
+    const path = (len, turn) => { const pts = []; let px = rng() * N, py = rng() * N, a = rng() * TAU, da = 0; for (let i = 0; i < len; i++) { pts.push([px, py, a]); da = da * 0.9 + (rng() - 0.5) * turn; a += da; px += Math.cos(a) * 6; py += Math.sin(a) * 6; } return pts; };
+    const stroke = (pts, off, w, col) => {
+      for (const sx of [-N, 0, N]) for (const sy of [-N, 0, N]) {
+        x.beginPath();
+        pts.forEach((p, i) => { const qx = p[0] - Math.sin(p[2]) * off + sx, qy = p[1] + Math.cos(p[2]) * off + sy; if (i) x.lineTo(qx, qy); else x.moveTo(qx, qy); });
+        x.strokeStyle = col; x.lineWidth = w; x.stroke();
+      }
+    };
+    for (let k = 0; k < 9; k++) { const p = path(70 + Math.floor(rng() * 60), 0.018), a = 0.35 + rng() * 0.4; for (const s of [-1, 1]) { stroke(p, s * 0.8 * S, 0.42 * S, `rgba(255,0,0,${a * 0.25})`); stroke(p, s * 0.8 * S, 0.3 * S, `rgba(255,0,0,${a * 0.35})`); stroke(p, s * 0.8 * S, 0.18 * S, `rgba(255,0,0,${a * 0.6})`); } }
+    for (let k = 0; k < 14; k++) stroke(path(40 + Math.floor(rng() * 60), 0.05), 0, 0.06 * S + 0.6, `rgba(0,255,0,${0.35 + rng() * 0.45})`);
+    // footprints: little ovals along walking lines
+    for (let k = 0; k < 14; k++) {
+      const p = path(22, 0.04);
+      for (let i = 0; i < p.length; i++) for (const sx of [-N, 0, N]) for (const sy of [-N, 0, N]) {
+        const q = p[i], side = i % 2 ? 1 : -1, fx = q[0] - Math.sin(q[2]) * side * 0.12 * S + sx, fy = q[1] + Math.cos(q[2]) * side * 0.12 * S + sy;
+        x.save(); x.translate(fx, fy); x.rotate(q[2]); x.fillStyle = `rgba(0,0,255,${0.5 + rng() * 0.4})`;
+        x.beginPath(); x.ellipse(0, 0, 0.14 * S, 0.06 * S, 0, 0, TAU); x.fill(); x.restore();
+      }
+    }
+    x.globalCompositeOperation = 'source-over';
+    BurnsWorld._trk = c;
+    return c;
+  }
+  static detailTextureOld() {
     // R: playa crack network (jittered-grid Voronoi edges), G: mottling, B: grain. Tileable 256px.
     const N = 256, G = 9, cs = N / G, c = makeCanvas(N, N), x = c.getContext('2d'), img = x.createImageData(N, N), D = img.data;
     const rng = mulberry32(99), P = [];
@@ -12924,12 +13181,17 @@ class BurnsFX {
   draw(R) {
     const P = this.p, S = BURNS_SPRITES.R, regs = this.kinds.map(k => S[k] || S.glow);
     const col = [0, 0, 0];
+    // dust and smoke are lit by the scene: at night they take the moonlight (dim and cool) instead of glowing tan
+    // (Burning Man's look only: Super Art Kart keeps its own)
+    const nk = typeof BURNS_LOOK !== 'undefined' && BURNS_LOOK.alkali > 0 ? (R.night || 0) : 0, kP = this.kIdx.puff, kS = this.kIdx.smoke;
+    const lr = 1 - nk * 0.6, lg = 1 - nk * 0.56, lb = 1 - nk * 0.4, la = 1 - nk * 0.5;
     for (let i = 0; i < this.n; i++) {
       const o = i * 16, life = P[o + 6], max = P[o + 7], t = 1 - life / max, fl = this.f[i];
       const size = lerp(P[o + 8], P[o + 9], t);
       const fade = Math.min(1, life / Math.min(0.35, max * 0.5)) * Math.min(1, t * 8 + 0.2);
       col[0] = P[o + 10]; col[1] = P[o + 11]; col[2] = P[o + 12];
-      const a = P[o + 13] * fade;
+      let a = P[o + 13] * fade;
+      if (nk > 0 && !(fl & 1) && (this.k[i] === kP || this.k[i] === kS)) { col[0] *= lr; col[1] *= lg; col[2] *= lb; a *= la; }
       if (fl & 8) R.flat.flat(P[o], P[o + 1], P[o + 2], size, size, P[o + 14], regs[this.k[i]], col, a, !!(fl & 1));
       else if (fl & 16) R.bbs.streak(P[o], P[o + 1], P[o + 2], P[o + 3], P[o + 4], P[o + 5], size * 3, size * 0.5, regs[this.k[i]], col, a);
       else R.bbs.bb(P[o], P[o + 1], P[o + 2], size, size, regs[this.k[i]], col, a, !!(fl & 1), P[o + 14]);
@@ -13482,7 +13744,8 @@ class BurnsPlayer {
     this.airT = this.grounded ? 0 : this.airT + dt;
     if (!this.grounded) this.maxFallV = Math.min(this.maxFallV, this.vy);
     const hsp = Math.hypot(this.vx, this.vz);
-    if (this.grounded && hsp > 1.5) { this.stepT -= dt * hsp; if (this.stepT <= 0) { this.stepT = 2.4; burnsSfx('footstep', { vol: 0.25 }); if (Math.random() < 0.5) g.fx.dust(this.x, this.y + 0.05, this.z, 1); } }
+    // Footsteps are silent (Brady asked for the under-foot sound to go); the little dust puffs stay.
+    if (this.grounded && hsp > 1.5) { this.stepT -= dt * hsp; if (this.stepT <= 0) { this.stepT = 2.4; if (Math.random() < 0.5) g.fx.dust(this.x, this.y + 0.05, this.z, 1); } }
     this.animate(hsp);
   }
   onLand(col) {
@@ -14770,12 +15033,22 @@ class BurnsPlayScene {
     this.fastAcc = fdt < 0.0175 ? (this.fastAcc || 0) + fdt : 0;
     if (this.fastAcc > 5 && this.q < 1) { this.q = Math.min(1, this.q + 0.08); this.fastAcc = 0; }
   }
+  // Blender-made props (41_burns_glbprops.js) are swapped in while a world builds, and a world (the city's instanced
+  // prototypes above all) keeps whatever it built: so the first load waits for them, at most 6 s (slow networks keep
+  // the procedural props)
+  glbReady() {
+    const G = typeof BurnsGLBProps !== 'undefined' ? BurnsGLBProps : null;
+    if (!G || G.ready || (typeof BRADY_APP !== 'undefined' && BRADY_APP !== 'burningman')) return true;
+    try { G.preload(); } catch (e) { return true; }
+    const now = performance.now(); if (!this.glbWait) this.glbWait = now;
+    return now - this.glbWait > 6000;
+  }
   draw(ctx) {
     const W = Game.cssW, H = Game.cssH, dpr = Game.dpr;
     if (this.state === 'missing') return BurnsUI.drawMissing(ctx, this);
     if (this.state === 'load') {
       BurnsUI.drawLoading(ctx, this);
-      if (this.loadFrames = (this.loadFrames || 0) + 1, this.loadFrames >= 2) {
+      if (this.loadFrames = (this.loadFrames || 0) + 1, this.loadFrames >= 2 && this.glbReady()) {
         try { this.load(); } catch (e) { console.error(e); Game.reportError(e); this.state = 'nogl'; this.noglMsg = 'This world failed to load.'; this.buildNoGL(); Input.setMode('ui'); }
       }
       return;
@@ -14865,10 +15138,10 @@ class BurnsPlayScene {
     }
     // ---- main pass ----
     R.begin(env);
-    R.sky(env);
     R.ground(this.world.ground, env, this.world);
     R.statics(this.world.chunks, env, this.world, BURNS_ATLAS.T, this.def.drawDist || (env.fogD > 0.02 ? 120 : 260));   // def.drawDist: per-world static draw distance (m)
     if (inst) inst.draw(R, env, this.world);
+    R.sky(env);   // after the ground and buildings: the sky only shades what they leave uncovered (depth-tested at the far plane)
     if (env.trip > 0.01 && this.world.ghosts.length) R.ghost(this.world.ghosts, env, this.world, BURNS_ATLAS.T, 0.55 + env.trip * 0.35);
     // skinned: groups (vehicles, movers, pickups), characters, bosses
     R.skinBegin(env, this.world, BURNS_ATLAS.T);
@@ -15072,8 +15345,9 @@ class BurnsPlayScene {
     if (this.pch.model !== model) this.pch.setModel(model);
     const ch = this.pch; ch.x = 0; ch.y = 0; ch.z = 0; ch.yaw = 0.35; ch.scale = scale; ch.play(anim); ch.update(1 / 60); ch.faceOverride = model.man ? 3 : face; ch.compute();
     const r = box.portrait;
-    const headY = (model.headY || 1.62) * scale + 0.05;
-    R.portrait({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, env, BURNS_ATLAS.T, [0.16, 0.1, 0.24], headY, RR => BurnsSkinActor.draw(null, RR, who === 'brady' || who === this.player ? 'brady' : who && who.type, ch, null, 0.6) || RR.skin(model.geo, ch.bones, ch.nb, null, ch.face, 0.6));
+    const castY = typeof BurnsCast !== 'undefined' && who !== this.player ? BurnsCast.portraitHeadY(who, model) : null;
+    const headY = castY || (model.headY || 1.62) * scale + 0.05;
+    R.portrait({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, env, BURNS_ATLAS.T, [0.16, 0.1, 0.24], headY, RR => BurnsSkinActor.draw(null, RR, who === 'brady' || who === this.player ? 'brady' : (who && who.type) || (model.spec && model.spec.kind), ch, null, 0.6) || (typeof BurnsCast !== 'undefined' && who !== 'brady' && who !== this.player && BurnsCast.drawPortrait(RR, who, model, ch)) || RR.skin(model.geo, ch.bones, ch.nb, null, ch.face, 0.6));
     this.portraitFrame = this.frameN;   // the dialogue box copies it over anything drawn under the box
   }
   /* ---------- pause + results ---------- */
@@ -15541,6 +15815,7 @@ const BurnsUI = {
     const list = [];
     if (g.pauseTab === 'pack' || g.pauseTab === 'board' || g.pauseTab === 'trade') return this.buildMenu(g);
     if (g.pauseTab === 'citymap' && typeof BurnsNav !== 'undefined') return BurnsNav.buildMap(g);
+    if (g.pauseTab === 'testjump' && typeof BurnsTestJump !== 'undefined') return BurnsTestJump.build(g);   // playtest mode (42_burns_zz_testjump.js)
     if (g.pauseTab === 'missions') {
       list.push({ x: Math.max(14, insets.l + 8), y: Math.max(12, insets.t + 6), w: 92, h: 38, label: '◀ BACK', fn: () => { g.pauseTab = 'main'; g.buildPause(); } });
     } else if (g.pauseTab === 'settings') {
@@ -15560,6 +15835,7 @@ const BurnsUI = {
       list.push({ x: W / 2 - bw / 2, y: y0 + rows * 46 + 6, w: bw, h: 40, label: '◀ BACK', primary: true, fn: () => { g.pauseTab = 'main'; g.buildPause(); } });
     } else {
       const items = [['RESUME', () => g.closePause(), true]];
+      if (typeof BurnsTestJump !== 'undefined' && BurnsTestJump.on()) items.push(['TEST: JUMP TO WORLD', () => BurnsTestJump.open(g)]);
       items.push([BurnsSave.hasItem('www') ? 'WHAT WHERE WHEN' : 'MISSIONS', () => { g.pauseTab = 'missions'; g.buildPause(); burnsSfx('map_open'); }]);
       if (typeof BurnsNav !== 'undefined') items.push(['GUIDE ARROW: ' + (BurnsNav.on('guide') ? 'ON' : 'OFF'), () => { BurnsNav.toggle('guide'); g.buildPause(); }]);
       if (g.missions.side().length) items.push(['SIDE QUESTS', () => { g.boardTab = g.boardTab || 'available'; g.pauseTab = 'board'; g.menuScroll = 0; g.buildPause(); burnsSfx('map_open'); }]);
@@ -15581,6 +15857,7 @@ const BurnsUI = {
   },
   updatePause(g, dt) {
     if (Input.pausePressed) { if (g.pauseTab === 'pack' || g.pauseTab === 'board' || g.pauseTab === 'trade') g.menuBack(); else if (g.pauseTab !== 'main') { g.pauseTab = 'main'; g.buildPause(); } else g.closePause(); return; }
+    if (g.pauseTab === 'testjump' && typeof BurnsTestJump !== 'undefined') BurnsTestJump.update(g);
     const hit = BurnsUIKit.hitButtons(g.pauseUI);
     if (hit) { burnsSfx('select'); hit.fn(); return; }
     if (g.pauseTab === 'missions') { for (const t of Input.taps) { if (t.y > Game.cssH * 0.15) g.missionScroll = ((g.missionScroll || 0) + (t.y > Game.cssH * 0.6 ? 1 : -1)); } }
@@ -15590,6 +15867,7 @@ const BurnsUI = {
     ctx.fillStyle = 'rgba(6,3,14,0.72)'; ctx.fillRect(0, 0, W, H);
     if (g.pauseTab === 'missions') { this.drawMissions(ctx, g); BurnsUIKit.drawButtons(ctx, g.pauseUI); return; }
     if (g.pauseTab === 'citymap' && typeof BurnsNav !== 'undefined') { BurnsNav.drawMap(ctx, g); BurnsUIKit.drawButtons(ctx, g.pauseUI); return; }
+    if (g.pauseTab === 'testjump' && typeof BurnsTestJump !== 'undefined') { BurnsTestJump.draw(ctx, g); return; }
     if (g.pauseTab === 'pack' || g.pauseTab === 'board' || g.pauseTab === 'trade') { this.drawMenu(ctx, g); return; }
     const title = g.pauseTab === 'settings' ? 'SETTINGS' : 'PAUSED';
     if (g.pauseTab !== 'settings') {
@@ -15598,6 +15876,7 @@ const BurnsUI = {
       const top = y0 - 66, bot = y1 + 16, pw = Math.max(Math.min(320, W * 0.8), x1 - x0 + 40);
       BurnsUIKit.panel(ctx, W / 2 - pw / 2, top, pw, bot - top);
       BurnsUIKit.title(ctx, title, W / 2, top + 26, 24);
+      if (typeof BurnsTestJump !== 'undefined' && BurnsTestJump.on()) BurnsTestJump.tag(ctx, W / 2, top + 1);   // a badge on the panel's top edge
       const meta = BurnsWorlds.meta(g.worldId), day = BurnsWorlds.day(g.worldId);
       this.text(ctx, `${BurnsWorlds.label(g.worldId)} · ${meta.name}${day ? ' · ' + day : ''}`, W / 2, top + 50, 11, 'rgba(255,255,255,0.75)', { ui: true, stroke: false });
     } else BurnsUIKit.title(ctx, title, W / 2, Math.max(36, insets.t + 30), 24);
@@ -15800,7 +16079,7 @@ const BurnsUI = {
    debug API are always there; the hub, the title app and the worlds add their own entries. */
 window.BRADY_BURNS = Object.assign(window.BRADY_BURNS || {}, {
   BurnsPlayScene, BurnsWorlds, BurnsSave, BurnsScenes, BurnsGL, BurnsRenderer, BurnsEnv, BurnsChar,
-  BurnsManBoss, BurnsRig, BurnsProps, BurnsMesh, BurnsBehaviors, BURNS_ATLAS, BURNS_SPRITES,
+  BurnsManBoss, BurnsRig, BurnsProps, BurnsMesh, BurnsBehaviors, BURNS_ATLAS, BURNS_SPRITES, BURNS_LOOK, BURNS_PALETTES, BurnsWorld,
   debug: {
     scene() { return Game.scene; },
     play(w, opts) { return BurnsScenes.play(w || 1, opts || {}); },
