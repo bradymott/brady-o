@@ -3302,7 +3302,7 @@ const BurnsSave = {
       lastWorld: 1,
       checkpoint: {},            // worldId -> checkpoint id (resume point)
       pack: {},                  // Brady's backpack: itemId -> count (ground scores, quest items)
-      settings: { camSens: 1, invertY: false, autoCam: true, cam: 'normal', gfx: 'auto', guide: false, follow: false, ride: 'ebike' }   // guide arrow, camera behind Brady, city bike (41_burns_nav.js)
+      settings: { camSens: 1, invertY: false, autoCam: true, cam: 'normal', gfx: 'auto', guide: false, follow: true, cameraVersion: 2, ride: 'ebike' }   // guide arrow, camera behind Brady, city bike (41_burns_nav.js)
     };
   },
   get() {
@@ -3319,13 +3319,16 @@ const BurnsSave = {
           (typeof v !== 'object' || Array.isArray(v)))) d[k] = def[k];
     }
     if (!Number.isFinite(d.glow) || d.glow < 0) d.glow = 0;
+    // Existing installations also start behind Brady once. Subsequent choices stick.
+    const migrateCamera = !d.settings.cameraVersion;
+    if (migrateCamera) { d.settings.cam = 'normal'; d.settings.follow = true; }
     for (const k in def.settings) if (d.settings[k] === undefined) d.settings[k] = def.settings[k];
     if (!d.unlocked[1]) d.unlocked[1] = true;
     if (this._migrated !== d) {   // once per loaded save
       this._migrated = d;
       // progression follows BURNS_WORLD_ORDER: every finished world unlocks the next one in the
       // sequence (migrates saves made under older orders, e.g. finished 2 -> unlock 16). Nothing is re-locked.
-      let changed = false;
+      let changed = migrateCamera;
       for (const id of BURNS_WORLD_ORDER) { if (!d.worldDone[id]) continue; const nx = BurnsWorlds.next(id); if (nx && !d.unlocked[nx]) { d.unlocked[nx] = true; changed = true; } }   // next() skips unregistered ids
       // ground scores arrived with world 16: saves that already got past it keep their baggies
       if (!d.flags['0:groundscore'] && BURNS_WORLD_ORDER.some(id => d.worldDone[id] && BURNS_WORLD_ORDER.indexOf(id) > BURNS_WORLD_ORDER.indexOf(16))) { d.flags['0:groundscore'] = true; changed = true; }
@@ -3465,9 +3468,9 @@ const BURNS_KEY_ITEMS = {
   ebike: { name: 'E-BIKE', desc: 'Summon it with the BIKE button in the city. Zoom.', col: '#38f2ff' }
 };
 const BURNS_HYDRATION_MAX = 6;
-// camera modes (HUD VIEW button, V key, settings): normal third person, over-the-shoulder, first person, far
+// camera modes (Pause → View, V key, settings): normal third person, over-the-shoulder, first person, far
 const BURNS_CAM_MODES = ['normal', 'close', 'first', 'far'];
-const BURNS_CAM_LABELS = { normal: 'THIRD PERSON', close: 'CLOSE', first: 'FIRST PERSON', far: 'FAR' };
+const BURNS_CAM_LABELS = { normal: 'NORMAL', close: 'CLOSE', first: 'FIRST PERSON', far: 'FAR' };
 
 /* ---------------- the backpack: ground scores, quest items, trade goods ----------------
    Every power-up id is an item; worlds add more with BurnsPack.define(id, {name, desc, col, icon, kind, use(g)}).
@@ -6793,7 +6796,7 @@ if (typeof window !== 'undefined') {
 
    Hooks (one-liners in the existing files, every one of the form `BurnsSkinActor.x(...) || <the old draw>`):
      draw(g, R, kind, ch, tint, rim)   one BurnsChar at its own placement (the player, the Man's captive, portraits)
-     drawActor(g, R, a)                an actor (type 'chinka' only; beyond 45 m the cheaper procedural LOD)
+     drawActor(g, R, a)                heroes and the Burning Man cast at every distance
      drawDriver(R, car, ch, kind)      an Art Cart driver seated through cartPoseDriver's placement under the car's body bone
    ============================================================ */
 
@@ -6822,7 +6825,6 @@ const BURNS_SKINACTOR = {
   STRIDE: { walk: 1.45, run: 5.2, runRef: 7.6, runK: 0.6 },   // play once and hold the last frame; everything else loops
   FILES: { brady: 'brady', chinka: 'chinka' },           // kind -> models/<stem>.glb(.gz)
   STAND_IN: 'mannequin',
-  LOD_D2: 45 * 45,        // actors beyond this draw the procedural LOD (a few hundred triangles vs ~8k skinned)
   SPARKLE_D2: 25 * 25,    // Chinka's glints are emitted only this close to the camera
   SPARKLE_N: 2,           // ...and this many a frame (budget: <= 6)
   CART_SCALE: 1.22        // Art Cart drivers are drawn this much bigger than life so they read from the chase camera
@@ -6967,8 +6969,9 @@ class BurnsSkinActor {
     // a custom pose function (stunt bikes, pilot seats, zip lines…) keeps the skinned model when the engine animation
     // underneath has a clip (the bike: the whole-body pitch/roll comes from the pose); otherwise the procedural model
     const gesture = BurnsStoryPose.enabled(this,ch);
-    const clip = gesture ? 'idle' : this.clipFor(ch.anim);
-    if (ch.poseFn && (!clip || !BURNS_SKINACTOR.ROOT[ch.anim])) { this._anim = null; this.active = false; return false; }
+    const keepModel = this.kind === 'cast' || (this.kind === 'chinka' && typeof BurnsCast !== 'undefined' && !this.cart);
+    const clip = gesture ? 'idle' : this.clipFor(ch.anim) || (keepModel && this.asset.clips.idle && 'idle');
+    if (!keepModel && ch.poseFn && (!clip || !BURNS_SKINACTOR.ROOT[ch.anim])) { this._anim = null; this.active = false; return false; }
     if (!clip) { this._anim = ch.anim; this._animT = ch.animT; this.active = false; return false; }
     const same = ch.anim === this._anim;
     let dt = same && ch.animT >= this._animT ? ch.animT - this._animT : ch.animT;
@@ -7095,17 +7098,16 @@ Object.assign(BurnsSkinActor, {
   /* ---- the hooks ---- */
   // one BurnsChar at its own placement. true = drawn skinned (in whichever pass R is in); false = draw the procedural model
   draw(g, R, kind, ch, tint, rim) {
+    if (kind === 'chinka' && typeof BurnsCast !== 'undefined' && !this.ready && !this.off()) return true;
     const B = this.of(kind, ch); if (!B || !B.sync(ch)) return false;
     B.draw(R, tint, rim);
     if (kind === 'chinka' && g && R.pass !== 'shadow') B.sparkle(g);
     return true;
   },
-  // an actor of the play scene (type 'chinka'); far actors keep the procedural LOD
+  // LOD is selected inside the skinned renderer, never by changing character styles.
   drawActor(g, R, a) {
-    // everyone else near the camera: the realistic cast (41_burns_cast.js, Burning Man only), when its kit is there
-    if (a.type !== 'chinka') return typeof BurnsCast !== 'undefined' ? BurnsCast.drawActor(g, R, a) : false;
-    if (a._d2 !== undefined && a._d2 > BURNS_SKINACTOR.LOD_D2) return false;
-    return this.draw(g, R, 'chinka', a.ch);
+    if (a.type === 'brady' || a.type === 'chinka') return this.draw(g, R, a.type, a.ch);
+    return typeof BurnsCast !== 'undefined' && BurnsCast.drawActor(g, R, a);
   },
   // an Art Cart driver (race or showroom): car = { bones, M }, ch = the driver's BurnsChar already placed by cartPoseDriver
   drawDriver(R, car, ch, idOrType) {
@@ -7404,8 +7406,8 @@ const BurnsSkinPBR = {
       return (matInfo[mi] = { M, pm, kind: this.kindOf(M), key0, em, cutoff, mask, name: M.name || ('material' + mi) });
     };
     // primitives -> parts per LOD
-    const lods = [];
-    for (let L = 0; L <= 2; L++) {
+    const lods = [null, null, null];
+    for (let L = opts.minLod || 0; L <= 2; L++) {
       const prims = [];
       for (const m of meshNodes) {
         for (const pr of (J.meshes[nodes[m.ni].mesh] || {}).primitives || []) {
@@ -7431,7 +7433,9 @@ const BurnsSkinPBR = {
       lods[L] = { parts, tris: parts.reduce((s, p) => s + p.geo.count / 3, 0), nv: parts.reduce((s, p) => s + p.geo.nv, 0) };
       if (parts.length > BURNS_SKINPBR.MAX_DRAWS) console.warn('BurnsSkinPBR: LOD' + L + ' needs ' + parts.length + ' draws (budget ' + BURNS_SKINPBR.MAX_DRAWS + '): share one texture set between materials ' + parts.map(p => p.name).join(', '));
     }
-    if (!lods[0]) { const k = lods.findIndex(Boolean); lods[0] = lods[k]; lods[k] = null; }
+    if (!opts.minLod && !lods[0]) { const k = lods.findIndex(Boolean); lods[0] = lods[k]; lods[k] = null; }
+    const baseLod = lods[opts.minLod || 0];
+    if (!baseLod) throw new Error('Missing skinned geometry for ' + opts.name);
     // the skeleton, clips and face poses
     const Sk = this.skeletonOf(D), jointSlots = Int32Array.from(skin.joints), jointOf = {};
     skin.names.forEach((nm, k) => { jointOf[nm] = k; });
@@ -7439,26 +7443,33 @@ const BurnsSkinPBR = {
     const asset = {
       name: opts.name || (J.asset && J.asset.extras && J.asset.extras.name) || 'skinned', nb, sharedTex: !!opts.texShare, nodes: nodes.map(N => ({ name: N.name || '' })),
       parent: Sk.parent, order: Sk.order, rest: Sk.rest, jointSlots, jointOf, jointNames: skin.names, inverseBind: ib, clips: {}, clipNames: [],
-      tris: lods[0].tris, nv: lods[0].nv, extras: Object.assign({}, D.sceneExtras || {}, nodes[ref].extras || {}),
+      tris: baseLod.tris, nv: baseLod.nv, extras: Object.assign({}, D.sceneExtras || {}, nodes[ref].extras || {}),
       textured: true, lods, textures, face: null, owner: opts.owner || null
     };
-    const clipDefs = BurnsGLTF.clips(D), face = {};
-    const cp = opts.clipPrefix || '';
-    for (const nm0 in clipDefs) {
-      if (cp && nm0.indexOf(cp) !== 0) continue;
-      const nm = nm0.slice(cp.length), c = new BurnsClip(clipDefs[nm0], nodeIndexOf);
-      if (/^face_/i.test(nm)) face[nm.slice(5).toLowerCase()] = c; else { asset.clips[nm] = c; asset.clipNames.push(nm); }
+    // Outfits of one kit body share immutable clips. Playback state lives on each skeleton.
+    if (opts.clipBank && opts.clipBank.clips) {
+      asset.clips = opts.clipBank.clips; asset.clipNames = opts.clipBank.clipNames; asset.face = opts.clipBank.face;
+    } else {
+      const clipDefs = BurnsGLTF.clips(D), face = {};
+      const cp = opts.clipPrefix || '';
+      for (const nm0 in clipDefs) {
+        if (cp && nm0.indexOf(cp) !== 0) continue;
+        const nm = nm0.slice(cp.length), c = new BurnsClip(clipDefs[nm0], nodeIndexOf);
+        if (/^face_/i.test(nm)) face[nm.slice(5).toLowerCase()] = c; else { asset.clips[nm] = c; asset.clipNames.push(nm); }
+      }
+      if (Object.keys(face).length) asset.face = this.facePoses(asset, face);
+      if (opts.clipBank) Object.assign(opts.clipBank, { clips:asset.clips, clipNames:asset.clipNames, face:asset.face });
     }
-    if (Object.keys(face).length) asset.face = this.facePoses(asset, face);
     const ld = asset.extras.burns_lod;
     asset.lodDist = Array.isArray(ld) && ld.length >= 2 ? [+ld[0], +ld[1]] : BURNS_SKINPBR.LOD.slice();
     // LOD distance reference: the hips joint's bind position (the palette carries it to the world)
     const hk = jointOf['mixamorig:Hips'] !== undefined ? jointOf['mixamorig:Hips'] : 0, inv = new Float32Array(12);
     BurnsSkinM.invert(inv, 0, ib, hk * 12); asset.hipSlot = hk; asset.hipBind = [inv[3], inv[7], inv[11]];
+    if (asset.name === 'chinka' && typeof burnsFitChinka === 'function') burnsFitChinka(asset);
     // bounds: LOD0 skinned on the CPU in the rest pose
     const sk = new BurnsSkeleton(asset); sk.compute();
     const PP = sk.palette, bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
-    for (const part of lods[0].parts) {
+    for (const part of baseLod.parts) {
       const f = new Float32Array(part.geo.data), u8 = new Uint8Array(part.geo.data), S = BURNS_SKINPBR.STRIDE;
       for (let i = 0; i < part.geo.nv; i++) {
         const x = f[i * 9], y = f[i * 9 + 1], z = f[i * 9 + 2], o = i * S; let wx = 0, wy = 0, wz = 0;
@@ -7472,7 +7483,7 @@ const BurnsSkinPBR = {
     }
     asset.bounds = [bmin[0], bmin[1], bmin[2], bmax[0], bmax[1], bmax[2]]; asset.height = bmax[1] - bmin[1];
     // what R.skinW receives: a stub that routes the draw here (one geometry object per asset, as before)
-    asset.geo = { skinPbr: asset, count: lods[0].tris * 3, nv: lods[0].nv, stride: BURNS_SKINPBR.STRIDE, weighted: true, bounds: asset.bounds };
+    asset.geo = { skinPbr: asset, count: baseLod.tris * 3, nv: baseLod.nv, stride: BURNS_SKINPBR.STRIDE, weighted: true, bounds: asset.bounds };
     // decode the textures now, at the current tier's size
     // Preloads can precede WebGL setup. Avoid decoding desktop assets on a phone.
     const size = BurnsGL.gl ? this.texSize() : BURNS_SKINPBR.TEX[BURNS_GFX.resolve('auto')];
@@ -7626,8 +7637,8 @@ const BurnsSkinPBR = {
       }
       want = st.lod;
     }
-    for (let L = Math.min(want, 2); L >= 0; L--) if (lods[L]) return L;
-    return 0;
+    for (let L = Math.min(want, lods.length - 1); L >= 0; L--) if (lods[L]) return L;
+    return lods.findIndex(Boolean);
   },
 
   /* ---- programs ---- */
@@ -7641,6 +7652,7 @@ uniform vec4 uMat;    // x metallic, y normal scale (0 = no normal map), z alpha
 uniform vec4 uMat2;   // x base alpha factor, y base texture size (px), z alpha to coverage, w -
 uniform vec3 uEmF;
 uniform vec3 uWire;
+uniform float uPortrait;
 uniform vec4 uTint; uniform vec3 uRimC; uniform float uRim;
 ${BURNS_GLSL_LIGHT}
 vec2 hEnvBRDF(float rough, float nv) {
@@ -7700,6 +7712,68 @@ void main(){
 #endif
   float nv = clamp(dot(n, v), 0.02, 1.0);
   vec3 em = bLin(texture2D(uEm, vUV).rgb) * uEmF * bLin(vC.rgb) * (vC.a * 3.0);   // the vertex colour tints the glow too (one emissive kit part, any colour)
+  // The two generic eye shells share a draw with skin, gown and earrings.
+  // Shade in local metres to keep the pupil, warm sclera and limbal ring
+  // distinct even when the atlas mips blend them into one dark texel.
+  if (uPortrait > 0.5) {
+    if (isSkin > 0.5) {
+      alb = mix(alb, vec3(dot(alb,vec3(.27,.61,.12))), .30)*vec3(1.47,1.65,1.78);
+      if (vL.y > 1.44) {
+        float x = abs(vL.x);
+        float brow = smoothstep(1.576,1.582,vL.y)*(1.0-smoothstep(1.594,1.601,vL.y));
+        // Shape the inward tips and soften the hard edge in the colour map.
+        if (brow > .0 && vL.z > .097) {
+          float dx = (x-.031)*51.;
+          float arch = 1.589 - .0045*dx*dx + .00055*dx;
+          float width = .00235-.0018*smoothstep(.028,.051,x);
+          float hair = (1.-smoothstep(width,width+.00195,abs(vL.y-arch)))
+            *smoothstep(.011,.019,x)*(1.-smoothstep(.045,.052,x));
+          vec3 ink = mix(vec3(.54,.3,.226),vec3(.087,.046,.036),hair);
+          alb = mix(alb,ink,brow*smoothstep(.097,.108,vL.z)*(1.-smoothstep(.051,.057,x)));
+        }
+        // A rounded, slightly asymmetric hairline blends into the actual
+        // cards. Keep the scalp dark even where a gap opens during movement.
+        float lateral = (vL.x+.002)*15.0;
+        float line = 1.630 - .034*lateral*lateral - .075*(1.0-smoothstep(.06,.126,vL.z));
+        line += .0018*sin(vL.x*105.) - .0028*(1.-smoothstep(.0,.015,x));
+        // Keep the pigment above the ears even behind the temples.
+        float temple = smoothstep(.066,.081,x);
+        line = max(1.572+.025*temple+.011*smoothstep(.054,.095,vL.z),line);
+        line += .00021*sin(vL.x*1340. + 450.*vL.z) + .00031*sin(vL.x*533.);
+        // The original hair shadows are baked over the temples. Fade them
+        // under the new part, preserving dynamic shadows and skin normals.
+        float templeLight = smoothstep(1.591,1.605,vL.y)*smoothstep(.086,.114,vL.z);
+        ao = mix(ao,.94,templeLight);
+        alb = mix(alb,vec3(.55,.311,.232),templeLight*.88);
+        float scalp = smoothstep(line-.0035,line+.004,vL.y);
+        if (scalp > .0) {
+          float strand = vL.x*2750. + 700.*vL.y - 380.*vL.z;
+          float sheen = .96 + .24*sin(strand) + .24*sin(strand*.63);
+          alb = mix(alb,vec3(.014,.009,.012)*sheen,scalp);
+          rough = mix(rough,.86,scalp);
+          ao *= 1.-.54*scalp;
+        }
+        if (vL.z > .122) {
+          // Gentle separation at the lips and in the nostril creases.
+          vec2 lip = vec2(x/.024,(vL.y-1.501)/.011);
+          float mouth = 1.0-smoothstep(.45,1.06,dot(lip,lip));
+          alb = mix(alb,alb*vec3(.91,.93,1.065),mouth);
+          float seam = abs(vL.y-1.502+.0015*smoothstep(.012,.022,x));
+          alb *= 1.0-.39*mouth*(1.0-smoothstep(.0002,.00135,seam));
+          vec2 alar = vec2((x-.010)/.0048,(vL.y-1.525)/.0026);
+          alb *= 1.0-.58*(1.0-smoothstep(.1,1.,dot(alar,alar)));
+        }
+      }
+    } else if (vK.x < 0.5 && vL.y > 1.545 && vL.z > .10) {
+      vec2 eye = (vL.xy - vec2(sign(vL.x)*.0276,1.56365)) * 1000.0;
+      float r = length(eye);
+      vec3 iris = mix(vec3(.012,.005,.003),vec3(.084,.040,.022),smoothstep(2.3,3.4,r)*(1.0-smoothstep(4.3,5.4,r)));
+      alb = mix(iris,vec3(.64,.58,.54), smoothstep(5.85,6.85,r));
+      alb *= mix(.95,.40,smoothstep(-2.,3.5,eye.y));
+      ao = .83; rough = .41; metal = 0.0; n = N;
+      em += vec3(.64,.69,.73)*(1.0-smoothstep(.44,1.04,length(eye-vec2(-1.95,1.34))));
+    }
+  }
   // EL piping follows the bind pose of the garment, including bending limbs.
   if (isCloth > 0.5 && uWire.x > 0.0) {
     float y = vL.y, x = abs(vL.x);
@@ -7897,6 +7971,7 @@ BurnsRenderer.prototype.skinHero = function (A, palette, n, tint, face, rim, bat
       bindTex(U.base, T.base, X._white); bindTex(U.orm, T.orm, X._white);
       const hasN = bindTex(U.normal, T.normal, BurnsPBR.flatNormal()); bindTex(U.emissive, T.emissive, X._white);
       gl.uniform4f(p.u.uMat, M.metal, hasN ? M.nScale || 1e-3 : 0, M.cutoff, T.orm ? M.aoK : 0);
+      gl.uniform1f(p.u.uPortrait, A.portrait ? 1 : 0);
       if (A.wire) gl.uniform3fv(p.u.uWire, A.wire); else gl.uniform3f(p.u.uWire,0,0,0);
       gl.uniform3f(p.u.uEmF, M.em[0], M.em[1], M.em[2]);
       if (cut) { a2c = gl.getParameter(gl.SAMPLES) > 0; gl.uniform4f(p.u.uMat2, M.alphaK, T.base && T.base.w || 1024, a2c ? 1 : 0, 0); }
@@ -10019,8 +10094,8 @@ const BurnsRound = (() => {
 
   /* ---------- the builder ---------- */
   // lo: false = full detail, true = LOD (beyond 16 m), 'far' = crowd LOD (beyond 45 m: no small accessories)
-  function build(S, lo) {
-    const m = new BurnsMesh(lo ? 3072 : 8192);
+  function build(S, lo, gearOnly = false) {
+    const m = new BurnsMesh(gearOnly ? 512 : lo ? 3072 : 8192);
     m.lo = !!lo; m.far = lo === 'far';
     const body = burnsBody(S.body);
     const h = body.h, w = body.w;
@@ -10043,6 +10118,25 @@ const BurnsRound = (() => {
       parent: null, wicks: []
     };
     A.torso = torsoProfile(h, w, fem);
+    // The skinned cast reuses the authored accessories and prop pivots, never
+    // the round body. Build only these pieces, on demand for nearby actors.
+    if (gearOnly) {
+      if (fur) {
+        // Festival headband over the kit hair, leaving the performer's face visible.
+        m.setBone(B.HEAD);
+        for (const side of [-1,1]) {
+          m.color(fur.col);
+          m.limb(side*.118,.366,0,side*.184,.53,0,.103,.012,{seg:7,sz:.6});
+          m.color(fur.limb);
+          m.limb(side*.123,.382,.046,side*.18,.507,.018,.064,.008,{seg:6,sz:.34});
+        }
+      }
+      if (costume === 'spaceman') BURNS_GEAR.acc.spaceHelmet(m,A);
+      if (costume === 'unicorn') BURNS_GEAR.acc.unicornHood(m,A);
+      if (S.hat && BURNS_GEAR.hat[S.hat.kind]) { m.setBone(B.HEAD); BURNS_GEAR.hat[S.hat.kind](m,A,S.hat); }
+      addGear(m,A,fur);
+      return m.nv ? m.geo() : null;
+    }
     const pat = n => n ? BURNS_ATLAS.pattern(n) : null;
     const disco = costume === 'disco';
     const topPat = pat(top.pattern) || (disco ? pat('disco') : null);
@@ -10277,6 +10371,12 @@ const BurnsRound = (() => {
       if (fur && fur.paws) fur.paws(m, A, side, 'foot');
       else buildShoe(m, A, side, SH, FT);
     }
+    addGear(m,A,fur);
+    return { geo: m.geo(), A };
+  }
+
+  function addGear(m,A,fur) {
+    const { S, costume, h, w } = A;
     /* ===== accessories, held props, extra parts ===== */
     // the crowd LOD keeps only accessories that change the silhouette
     const FAR = { wings: 1, flameWings: 1, fairyWings: 1, cape: 1, boa: 1, backpack: 1, lanternPoles: 1, trashcanHelmet: 1, colanderHelmet: 1, fireHood: 1, flameTassets: 1, spikedShoulders: 1, harness: 0, utilVest: 1, studdedVest: 1 };
@@ -10289,7 +10389,6 @@ const BurnsRound = (() => {
     if (costume === 'unicorn') { m.setBone(B.CHEST); m.color('#ffd0ec'); m.ellipsoid(0, 0.22 * h, A.torsoR(0.22 * h) * TZ - 0.012, 0.11 * w, 0.15 * h, 0.035); }
     if (costume === 'pirate') BURNS_GEAR.acc.pirateKit(m, A);
     if (fur && fur.tail) { m.setBone(B.TAIL); fur.tail(m, A); }
-    return { geo: m.geo(), A };
   }
 
   /* ---------- hair styles ---------- */
@@ -15271,7 +15370,7 @@ class BurnsPlayScene {
     L.pause = { x: lefty ? safeL + 24 : W - safeR - 24, y: Math.max(12, insets.t) + 24, r: 22 }; L.r = r;
     L.split = lefty ? W * 0.55 : W * 0.45;
     // pack: the backpack pill under the HUD counters (its position is refreshed by the HUD each frame)
-    this.hudBtns = { cam: { id: 'cam', x: cx, y: cy, r: r * 0.55 }, view: { id: 'view', x: cx, y: cy - r * 1.32, r: r * 0.5 }, bike: { id: 'bike', x: bx, y: by, r: r * 0.58 }, pack: (this.hudBtns && this.hudBtns.pack) || { id: 'pack', x: safeL + 50, y: 160, r: 17 } };
+    this.hudBtns = { cam: { id: 'cam', x: cx, y: cy, r: r * 0.55 }, bike: { id: 'bike', x: bx, y: by, r: r * 0.58 }, pack: (this.hudBtns && this.hudBtns.pack) || { id: 'pack', x: safeL + 50, y: 160, r: 17 } };
     if (typeof BurnsNav !== 'undefined') BurnsNav.layout(this, r, lefty);   // the RUN button
     this.syncHudButtons();
   }
@@ -15280,8 +15379,8 @@ class BurnsPlayScene {
   syncHudButtons() {
     if (!this.hudBtns) return;
     const list = this.hudList || (this.hudList = []);
-    list.length = 1; list[0] = this.hudBtns.cam;
-    if (this.hudBtns.view && !this.cine) list.push(this.hudBtns.view);
+    list.length = 0;
+    if (!BurnsSave.get().settings.follow && !this.cine) list.push(this.hudBtns.cam);
     if (this.player && ((this.bike && !this.cine) || this.player.vehicle)) list.push(this.hudBtns.bike);
     if (this.player && !this.cine && this.hudBtns.pack && this.packVisible()) list.push(this.hudBtns.pack);
     if (typeof BurnsNav !== 'undefined') BurnsNav.hudList(this, list);
@@ -15587,6 +15686,7 @@ class BurnsPlayScene {
   }
   // back from an entered place (BurnsOpen.leave) or the travel map: Brady at `back` (or where he was), the world's music
   resumeFrom(sub, how) {
+    this.camMode = BurnsSave.get().settings.cam;
     this.lastFrame = 0; this.paused = false; this.state = 'play'; this.suspended = false;
     Input.camDrag = false; Input.hud = null; Input.setMode('game');
     this.layoutControls(); this.syncHudButtons();
@@ -15652,10 +15752,10 @@ class BurnsPlayScene {
     if (I.jumpPressed) p.inp.jumpPressed = true;
     if (I.actionPressed) p.inp.actionPressed = true;
     if (I.hudPressed.bike || BurnsKeys.pressed.bike || (pad && pad.bikeP)) this.inp.bike = true;
-    if (I.hudPressed.cam || BurnsKeys.pressed.recenter || (pad && pad.camP)) this.inp.recenter = true;
+    if ((I.hudPressed.cam && !BurnsSave.get().settings.follow) || BurnsKeys.pressed.recenter || (pad && pad.camP)) this.inp.recenter = true;
     if (BurnsKeys.pressed.missions) this.inp.missions = true;
     if (I.hudPressed.pack || BurnsKeys.pressed.pack) this.inp.pack = true;
-    if (I.hudPressed.view || BurnsKeys.pressed.view) this.inp.view = true;
+    if (BurnsKeys.pressed.view) this.inp.view = true;
     if (BurnsKeys.pressed.board) this.inp.board = true;
     for (const key in BurnsKeys.pressed) BurnsKeys.pressed[key] = false;
   }
@@ -16897,8 +16997,7 @@ const BurnsUI = {
     }
     const H = this.hudBtnsCache = g.hudBtns;
     if (H) {
-      btn(H.cam, Input.hudHeld.cam, 'CAM', '#3a6aff');
-      if (H.view && Input.hud && Input.hud.indexOf(H.view) >= 0) btn(H.view, Input.hudHeld.view, 'VIEW', '#22a890', ({ normal: '3RD', close: 'CLOSE', first: '1ST', far: 'FAR' })[g.camMode || 'normal']);
+      if (Input.hud && Input.hud.includes(H.cam)) btn(H.cam, Input.hudHeld.cam, 'CAM', '#3a6aff');
       if (Input.hud && Input.hud.indexOf(H.bike) >= 0) btn(H.bike, Input.hudHeld.bike, veh ? 'EXIT' : 'BIKE', '#ffc21a');
       if (typeof BurnsNav !== 'undefined') BurnsNav.drawControls(ctx, g, btn);   // RUN
     }
@@ -16983,6 +17082,11 @@ const BurnsUI = {
       list.push({ x: W / 2 - bw / 2, y: y0 + rows * step + 6, w: bw, h: 40, label: '◀ BACK', primary: true, fn: () => { g.pauseTab = 'main'; g.buildPause(); } });
     } else {
       const items = [['RESUME', () => g.closePause(), true]];
+      items.push(['VIEW: ' + BURNS_CAM_LABELS[g.camMode || 'normal'], () => {
+        const i = BURNS_CAM_MODES.indexOf(g.camMode);
+        g.setCamMode(BURNS_CAM_MODES[(i + 1) % BURNS_CAM_MODES.length], true);
+        g.buildPause(); g.pauseUI.focus = 1;
+      }]);
       if (typeof BurnsTestJump !== 'undefined' && BurnsTestJump.on()) items.push(['TEST: JUMP TO WORLD', () => BurnsTestJump.open(g)]);
       items.push([BurnsSave.hasItem('www') ? 'WHAT WHERE WHEN' : 'MISSIONS', () => { g.pauseTab = 'missions'; g.buildPause(); burnsSfx('map_open'); }]);
       if (typeof BurnsNav !== 'undefined') items.push(['GUIDE ARROW: ' + (BurnsNav.on('guide') ? 'ON' : 'OFF'), () => { BurnsNav.toggle('guide'); g.buildPause(); }]);
@@ -16997,8 +17101,9 @@ const BurnsUI = {
       // one column, or two when the screen is too short (landscape phones)
       const cols = items.length * 50 > H - Math.max(insets.t + 76, 60) - 24 ? 2 : 1, rows = Math.ceil(items.length / cols);
       const cw = cols === 2 ? Math.min(240, (W - 70) / 2) : bw, x0 = (W - (cols * cw + (cols - 1) * 14)) / 2;
-      const y0 = Math.max(insets.t + 76, H / 2 - rows * 25 + 15);
-      items.forEach((it, i) => { const c = i % cols, r = Math.floor(i / cols); list.push({ x: x0 + c * (cw + 14), y: y0 + r * 50, w: cw, h: 42, label: it[0], fn: it[1], primary: it[2] }); });
+      const step = Math.min(50, (H - insets.t - insets.b - 94) / rows);
+      const y0 = Math.max(insets.t + 76, (H - rows * step) / 2 + 15);
+      items.forEach((it, i) => { const c = i % cols, r = Math.floor(i / cols); list.push({ x: x0 + c * (cw + 14), y: y0 + r * step, w: cw, h: step - 8, label: it[0], fn: it[1], primary: it[2] }); });
     }
     list.focus = 0;
     return list;
@@ -17699,7 +17804,6 @@ class BurnsAppStart extends BurnsPlayScene {
       if (this.hasProgress()) b('CONTINUE', () => this.toHub(), true);
       b(this.hasProgress() ? 'NEW GAME' : 'START', () => { if (this.hasProgress()) { this.appMenu = 'confirm'; this.buildMenu(); } else this.toHub(); }, !this.hasProgress());
       b('SETTINGS', () => { this.appMenu = 'settings'; this.buildMenu(); });
-      b('CAMERA: ' + BURNS_CAM_LABELS[sv.settings.cam || 'normal'], () => { const i = BURNS_CAM_MODES.indexOf(sv.settings.cam || 'normal'); sv.settings.cam = BURNS_CAM_MODES[(i + 1) % BURNS_CAM_MODES.length]; BurnsSave.save(); this.buildMenu(); }, false, true);
     } else if (this.appMenu === 'confirm') {
       b('YES, START OVER', () => { const keep = sv.settings; Save.data.burns = null; BurnsSave._migrated = null; const d = BurnsSave.get(); d.settings = keep; BurnsSave.save(); this.appMenu = 'main'; this.toHub(); }, true);
       b('NO, KEEP MY BURN', () => { this.appMenu = 'main'; this.buildMenu(); });
@@ -18148,10 +18252,12 @@ class BurnsCrowds {
     for (const b of this.map.values()) { b.n = 0; b.dirty = true; }
     const B = R.B, fl = Math.hypot(B.fx, B.fz) || 1, ux = B.fx / fl, uz = B.fz / fl;
     for (const it of this.list) {
+      if (it.hidden) { it.vis = false; continue; }
       const dx = it.x - cam.x, dz = it.z - cam.z, d = Math.hypot(dx, dz);
       it.vis = false; it.d = d;
       if (d > maxD || (d > 4 && dx * ux + dz * uz < -2 - d * 0.25)) continue;
-      // detail: the full model up close, the far model to 38 m, then a tapered silhouette; beyond 12 m everyone with the same
+      if (R.planes && !BurnsM.sphereVisible(R.planes,it.x,it.y+it.s,it.z,1.65*it.s)) continue;
+      // Beyond 12 m everyone with the same
       // look and animation shares one pose (fewer batches, nobody can tell)
       // (talking hands are too small to see past 12 m: those people just stand)
       const lv = d < 12 ? 0 : d < 38 ? 1 : 2, bk = lv ? (it.bankFar || (it.bankFar = this.bank(it.look, it.anim === 'talk' ? 'idle' : it.anim, 0))) : it.bank, key = bk.key + '|' + lv;
@@ -18172,14 +18278,14 @@ class BurnsCrowds {
     for (const b of this.map.values()) if (b.n) this.batches.push(b);
   }
   draw(R, env, world) {
-    this.realCount = 0;
+    this.realCount = 0; let legacy = false;
     if (!this.batches.length) return;
     // The rigid program must be bound after all skinned draws.
     for (const b of this.batches) {
       b.real = typeof BurnsCast !== 'undefined' && BurnsCast.crowdBatch(R,b,this.looks[b.look]);
-      if (b.real) this.realCount += b.n;
+      if (b.real) this.realCount += b.n; else legacy = true;
     }
-    if (!R.crowdBegin(env, world, BURNS_ATLAS.T)) return;
+    if (!legacy || !R.crowdBegin(env, world, BURNS_ATLAS.T)) return;
     for (const b of this.batches) {
       if (b.real) continue;
       const m = this.looks[b.look], geo = b.lv === 0 ? m.geo : b.lv === 1 ? (m.far || m.lod || m.geo) : ((this.boxes && this.boxes[b.look]) || m.far || m.lod || m.geo), ch = b.bank.ch;
@@ -18613,11 +18719,11 @@ const BurnsArtCars = {
     if (!shadow) { this.stats.drawn = 0; this.stats.hi = 0; this.stats.tris = 0; this.stats.drivers = 0; } else this.stats.shadow = 0;
     for (const c of this.cars) {
       if (c.g !== g || !c.drawn || !c.M) continue;
-      if (shadow) { if (!R.shadowNear(c.car.x, c.car.y, c.car.z, c.rad)) continue; R.skin(c.M.geo, c.bones, c.M.nb, null, 0, 0); this.stats.shadow++; if (c.drvOn) R.skin(c.drv.model.lod || c.drv.model.geo, c.drv.bones, c.drv.ch.nb, null, 0, 0); continue; }
+      if (shadow) { if (!R.shadowNear(c.car.x, c.car.y, c.car.z, c.rad)) continue; R.skin(c.M.geo, c.bones, c.M.nb, null, 0, 0); this.stats.shadow++; if (c.drvOn && !BurnsCast.drawDriver(R,c.drv,c.d2)) R.skin(c.drv.model.lod || c.drv.model.geo, c.drv.bones, c.drv.ch.nb, null, 0, 0); continue; }
       if (!c.inView) continue;
       const dark = c.litK < 0.98 ? [0.03, 0.025, 0.05, 0.62 * (1 - c.litK) * (0.15 + 0.85 * (R.night || 0))] : null;   // switched off: dark at night, barely by day
       R.skin(c.M.geo, c.bones, c.M.nb, dark, 0, 0.3);
-      if (c.drvOn) { const dm = c.drv.model; R.skin(c.d2 > 16 * 16 && dm.lod ? dm.lod : dm.geo, c.drv.bones, c.drv.ch.nb, null, c.drv.ch.face, 0.45); this.stats.drivers = (this.stats.drivers || 0) + 1; }
+      if (c.drvOn) { const dm = c.drv.model; if (!BurnsCast.drawDriver(R,c.drv,c.d2)) R.skin(c.d2 > 16 * 16 && dm.lod ? dm.lod : dm.geo, c.drv.bones, c.drv.ch.nb, null, c.drv.ch.face, 0.45); this.stats.drivers = (this.stats.drivers || 0) + 1; }
       this.stats.drawn++; if (c.lod === 'hi') this.stats.hi++; this.stats.tris += c.M.geo.count / 3;
     }
   },
@@ -23796,37 +23902,28 @@ try { window.BRADY_BURNS_CAMPS = BurnsCamps; if (window.BRADY_BURNS) window.BRAD
 /* ---- 41_burns_cast.js ---- */
 /* ============================================================
    BRADY GOES TO BURNING MAN — the realistic cast (BurnsCast)
-   NPCs near the camera drawn as realistic people, composed at runtime from one shared kit file (models/cast.glb, Burning
+   NPCs at every distance drawn as realistic people, composed at runtime from one shared kit file (models/cast.glb, Burning
    Man only; docs/BURNS_GUIDE.md §6.13): two MPFB base bodies (a woman, a man) cut into regions, and costume parts
    (tops, coats, bottoms, shoes, hair styles, beards, hats, glasses, glow pieces, held props), all on one texture set painted near-neutral. Each
    NPC's existing look spec (BurnsRig.npcSpec / def.spec: skin, hair, top, bottom, shoes, hat, glasses, beard, coat)
    picks the parts and tints them through vertex colour; body regions an outfit fully hides are left out. Nothing about
    NPC behaviour changes: the actor keeps driving its BurnsChar, and the BurnsSkinActor bridge plays the matching clip.
 
-   Budget rules (per frame, nearest first): MAX regular slots plus OVERFLOW at LOD2 within 10 m, MAX_NEAR at LOD0; one draw each
-   at every LOD (solid hair, one texture set), as the procedural figure it replaces. Beyond MID metres, and for types whose look is
-   a full costume (fursuits, helmets, hoods, wings, lantern poles), the procedural figure as before. Instanced
-   background crowds use crowdBatch within 38 m.
+   MAX slots for close outfits, MAX_NEAR at LOD0. The rest use the very same recipe with only the
+   two lightest meshes resident. Even distant floor extras use instanced, skinned kit silhouettes.
    Hooks: BurnsSkinActor.drawActor (non-Chinka actors) and the dialogue portrait (40_burns_i_play.js drawPortrait).
    ============================================================ */
 const BURNS_CAST = {
   ON: true,    // Brady approved the realistic NPCs after the fix round (24 Nov 2026); window.__burnsNoCast = true switches them off
   FILE: 'cast',
-  // 14 nearby actors, four crowd outfits, a portrait and spare room for
-  // quick turns. A long ride across town must not retain every outfit.
-  CACHE_LIMIT: 32,
-  NEAR: 8, MID: 24, MAX: 10, OVERFLOW: 4, MAX_NEAR: 3,
+  CACHE_LIMIT: 32, DISTANT_LIMIT: 128,
+  NEAR: 8, MID: 24, MAX: 10, MAX_NEAR: 3,
   HEIGHT: { F: 1.66, M: 1.78 },
   PORTRAIT_K: 1.5,
   RIM: 0.12, PORTRAIT_RIM: 0.25,
-  // full-costume looks stay procedural (their identity is the costume)
-  EXCLUDE_TYPES: { furry: 1, firespinner: 1, fencebot_a: 1, fencebot_b: 1, deathguild: 1, lamplighter: 1, cultleader: 1, brady: 1, chinka: 1 },
-  EXCLUDE_ACC: ['trashcanHelmet', 'colanderHelmet', 'fireHood', 'flameWings', 'fairyWings', 'lanternPoles', 'wings', 'cape'],
-  // gear that makes the silhouette (a world's robot rig, spikes, space kit, fire regalia, skates...): its wearer stays
-  // procedural, since that gear is who they are. Smaller things (pouches, straps, belts) are simply not drawn.
-  BLOCK_ACC: ['botHarness', 'robotGloves', 'spaceHelmet', 'spacePack', 'unicornHood', 'pirateKit', 'respirator', 'spikedShoulders', 'studdedVest', 'spikedBand',
-    'tatters', 'flameTassets', 'sunMedallion', 'kneeMedallions', 'bracers', 'sash', 'metalKneepads', 'bw14Rig', 'bw16Tunic', 'bw16Bones', 'bw16HairBone', 'w17ManHead', 'w17Skates', 'bw13mosaic'],
-  SIGNATURE_PROPS: ['wizardstaff', 'featherFan', 'ringlight', 'cane'],   // their figure is the prop: stay procedural
+  GEAR: new Set(['trashcanHelmet','colanderHelmet','botHarness','fireHood','flameWings','fairyWings','lanternPoles',
+    'wings','cape','spaceHelmet','spacePack','unicornHood','pirateKit','respirator','spikedShoulders','studdedVest',
+    'flameTassets','sunMedallion','sash','bw14Rig','bw16Tunic','bw16Bones','bw16HairBone','w17ManHead','w17Skates','bw13mosaic']),
   PROP: { radio: 'radio', walkie: 'radio', clipboard: 'clipboard', phone: 'phone', coffee: 'cup', cocktail: 'cup', bell: 'cup', water: 'bottle', bottle: 'bottle', greeterSign: 'sign', glowstick: 'glowstick' },
   PROP_COL: { radio: '#2a2a30', clipboard: '#b89868', phone: '#18181e', cup: '#f0ece4', bottle: '#7ac8ff', sign: '#f4e8c8' },
   NEON: ['#ff4fd8', '#38f2ff', '#7aff5a', '#ffe24a', '#ff7a2a', '#b06aff'],
@@ -23843,11 +23940,74 @@ class BurnsCastActor extends BurnsSkinActor {
     return this.asset.clips.idle ? 'idle' : null;
   }
 }
+// Bind-space fitting for the game's CKG mesh. All distances are metres.
+// Deform all detail levels once, retaining the author's skin weights, lashes,
+// face joints, UVs, hair coverage, jewellery and cloth. No image is loaded.
+function burnsFitChinka(asset) {
+  if (!asset.lods[0].parts.some(p => p.name.includes('CKG_Skin'))) return;
+  asset.portrait = true;
+  const bell = (x,w) => Math.exp(-(x*x)/(w*w));
+  for (const lod of asset.lods) if (lod) for (const part of lod.parts) {
+    const G = part.geo, f = new Float32Array(G.data), b = new Uint8Array(G.data);
+    for (let i = 0; i < G.nv; i++) {
+      const k = 9*i, x = f[k], y = f[k+1], z = f[k+2], ax = Math.abs(x), kind = b[i*G.stride+15] & 3;
+      // Keep the dress and jewellery fitted to the same torso. The hands,
+      // feet and arm reach stay on the authored joints.
+      if (y < 1.44) {
+        const torso = clamp((.32-ax)/.14,0,1)*clamp((y-.37)/.43,0,1);
+        const fit = torso*(.058 + .052*bell(y-1.07,.185));
+        f[k] *= 1-fit;
+        f[k+2] *= 1-.77*fit;
+        if (kind !== 3) continue;
+      }
+      if (kind === 3) {
+        // Tuck the front locks back at the temples and bring the part together.
+        const front = clamp((z-.04)/.075,0,1), crown = bell(y-1.69,.043);
+        // Comb the temple strands back past the ears before the waves
+        // open out at shoulder height. Offset the part to the side.
+        const side = clamp((ax-.036)/.05,0,1)*bell(y-1.49,.154);
+        const sweep = front*bell(y-1.582,.112)*clamp((1.641-y)/.055,0,1);
+        f[k] = x*(.925-.264*side) - Math.sign(x)*Math.min(.018,ax*1.34)*crown - .009*crown;
+        f[k+1] += front*.017*bell(y-1.60,.046)*bell(ax,.054) - .006*crown - .005*bell(y-1.698,.014)*bell(ax,.018);
+        f[k+2] -= front*.039*side + sweep*(.021 + .058*side);
+        continue;
+      }
+      f[k] *= 1-.052*clamp((ax-.018)/.04,0,1);
+      if (z < .06 || ax > .09 || kind === 2) continue;
+      const front = clamp((z-.06)/.05,0,1);
+      const jaw = bell(y-1.485,.032), cheek = bell(y-1.535,.025);
+      // Soft cheeks, narrower lower jaw, rounded chin. Keep both eyelid
+      // surfaces and their eyeballs together through the expression clips.
+      const eyelid = front*bell(y-1.563,.013)*bell(ax-.029,.024);
+      f[k] *= 1 - front*(.034*cheek + .013*jaw)*clamp((ax-.022)/.024,0,1);
+      f[k] += Math.sign(x)*.215*(ax-.029)*eyelid;
+      f[k+1] += (.139*(ax-.029) - .095*(y-1.563))*eyelid;
+      f[k+1] += .0036*front*bell(y-1.463,.031);
+      if (kind !== 1) continue;
+      const nose = bell(y-1.533,.024)*bell(ax,.020)*front;
+      const mouth = bell(y-1.499,.013)*bell(ax,.026)*front;
+      const brow = bell(y-1.582,.012)*bell(ax-.027,.029)*front;
+      f[k] += x*(-.25*nose - .055*mouth) + Math.sign(x)*.003*brow*bell(ax-.013,.008);
+      f[k+1] += brow*(.005+.0055*bell(ax-.014,.014)-.21*(y-1.582))
+        + mouth*(.003-.11*(y-1.5)) - .004*front*bell(y-1.503,.007)*bell(ax-.022,.009);
+      f[k+2] += .001*mouth - .004*nose;
+    }
+  }
+}
+
 const BurnsCast = {
-  useClock: 0, doc: null, kit: null, share: {}, variants: {}, ready: false, failed: false, _p: null,
+  useClock: 0, doc: null, kit: null, share: {}, variants: {}, distant: {}, clips: { F:{}, M:{} }, ready: false, failed: false, _p: null,
   n: { built: 0, drawn: 0, near: 0, released: 0 }, frame: -1, chosen: new Set(), nearSet: new Set(),
   off() { return typeof window !== 'undefined' && (!BURNS_CAST.ON && !window.__burnsCast || !!window.__burnsNoCast || !!window.__burnsNoSkinActor); },
-  lin(hex) { const h = (hex || '#ffffff').replace('#', ''), v = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255); return v.map(c => c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)); },
+  lin(hex) {
+    let h = typeof hex === 'string' ? hex.replace('#','') : 'ffffff';
+    if (h.length === 3) h = h.replace(/./g,'$&$&');
+    if (!/^[0-9a-f]{6}$/i.test(h)) h = 'ffffff';
+    return [0,2,4].map(i => {
+      const c = parseInt(h.slice(i,i+2),16) / 255;
+      return c <= .04045 ? c / 12.92 : ((c+.055)/1.055)**2.4;
+    });
+  },
   tint(target, neutral, k) { const a = this.lin(target), b = this.lin(neutral); return a.map((c, i) => clamp(c / Math.max(b[i], 1e-3) * (k || 1), 0, 1)); },
   /* the kit file: models/cast.glb(.gz), listed in models/index.json (Burning Man's build only) */
   preload() {
@@ -23867,15 +24027,7 @@ const BurnsCast = {
   },
   /* ---- spec -> recipe (sex, parts, tints) ---- */
   eligible(a) {
-    if (!a || BURNS_CAST.EXCLUDE_TYPES[a.type] || !a.model || !a.model.spec) return false;
-    const S = a.model.spec;
-    if (S.fursuit || S.hood || (S.led && typeof S.led !== 'string') || S.costume && S.costume !== 'none') return false;
-    if ((S.acc || []).some(x => BURNS_CAST.EXCLUDE_ACC.includes(x))) return false;
-    const hk = S.hat && S.hat.kind; if (hk && !BurnsCast.HATS[hk] && hk !== 'bandana' && hk !== 'none') return false;   // a hat the kit lacks
-    if ((S.acc || []).some(x => typeof x !== 'string' || BURNS_CAST.BLOCK_ACC.includes(x))) return false;
-    if (S.prop && BURNS_CAST.SIGNATURE_PROPS.includes(S.prop)) return false;
-    if (a.def && (a.def.realistic === false || a.def.scale && Math.abs(a.def.scale - 1) > 0.25)) return false;
-    return true;
+    return !!(a && a.model && a.model.spec && !a.model.man && a.type !== 'brady' && a.type !== 'chinka');
   },
   HATS: { cowboy: 'cowboy', bunnyCowboy: 'cowboy', ranger: 'ranger', hardhat: 'hardhat', cap: 'cap', tophat: 'tophat', sunhat: 'sunhat', fedora: 'fedora', tricorn: 'fedora', furhat: 'beanie', beanie: 'beanie', sunBeanie: 'beanie', wrap: 'beanie' },
   // the character's look: spec -> parts and tints. name (the speaker's / actor's name, else the spec key) picks the face
@@ -23887,7 +24039,8 @@ const BurnsCast = {
     const hsh = hashStr(String(name || S.key || (S.kind + ':' + (S.seed || 0)))), pick = (arr, salt) => arr[((hsh >>> (salt || 0)) % arr.length + arr.length) % arr.length];
     const add = (n, col, neutral, k) => { if (!has(n)) return false; parts.push(X + '_' + n); if (col) tint[X + '_' + n] = this.tint(col, neutral || N.cloth, k); return true; };
     // garments
-    const top = (S.top && S.top.kind) || 'tee', topCol = (S.top && S.top.col) || '#dddddd';
+    const suit = S.fursuit && S.fursuit.col || (S.costume === 'spaceman' ? '#e8eef8' : S.costume === 'unicorn' ? '#f6f0ff' : null);
+    const top = suit ? 'long' : (S.top && S.top.kind) || 'tee', topCol = suit || (S.top && S.top.col) || '#dddddd';
     const topKind = { tee: 'tee', button: S.top && S.top.long ? 'long' : 'tee', long: 'long', hoodie: 'long', tank: 'tank', vest: 'tank', crop: fem ? 'crop' : 'tank', halter: fem ? 'crop' : 'tank', offshoulder: fem ? 'crop' : 'tee', bikini: fem ? 'crop' : 'tank', corset: fem ? 'crop' : 'tank', none: fem ? 'crop' : null }[top] || (S.top && S.top.long ? 'long' : 'tee');
     if (topKind && add('top_' + topKind, topCol, N.cloth)) {
       // pattern: tie-dye when the spec says so; otherwise a two-colour top (col2) is striped or two-tone by name
@@ -23908,19 +24061,19 @@ const BurnsCast = {
       if (!parts.includes(X + '_top_vest')) add('top_vest', topCol, N.cloth);
       pattern[X + '_top_long'] = { ch: -1 };
     }
-    const bk = (S.bottom && S.bottom.kind) || 'pants', bcol = (S.bottom && S.bottom.col) || '#3a4a6a';
+    const bk = (S.bottom && S.bottom.kind) || 'pants', bcol = suit || (S.bottom && S.bottom.col) || '#3a4a6a';
     const bot = { jeans: 'pants', cargo: 'pants', chinos: 'pants', pants: 'pants', leggings: 'pants', shorts: 'shorts', kilt: 'skirt', tutu: 'tutu', skirt: 'skirt' }[bk] || 'pants';
     add('bot_' + bot, bcol, bot === 'pants' ? N.denim : N.cloth);
     const sk = (S.shoes && S.shoes.kind) || 'sneakers';
-    const shoe = { sneakers: 'sneakers', hightops: 'sneakers', dad: 'sneakers', boots: 'boots', workboots: 'boots', combat: 'boots', furboots: 'boots', sandals: 'sandals', barefoot: null }[sk];
+    const shoe = sk === 'barefoot' ? null : { sneakers: 'sneakers', hightops: 'sneakers', dad: 'sneakers', boots: 'boots', workboots: 'boots', combat: 'boots', furboots: 'boots', sandals: 'sandals', paws: 'boots' }[sk] || 'sneakers';
     if (shoe) add('shoe_' + shoe, (S.shoes && S.shoes.col) || '#444444', shoe === 'sneakers' ? N.sole : N.leather);
     // head: hat, hair (solid shapes: a cap plus a bun / ponytail / mohawk, long and bob shells), beard, eyewear
     const hk = S.hat && S.hat.kind, hat = this.HATS[hk];
     if (hat) add('hat_' + hat, S.hat.col || '#6a5040', hat === 'cowboy' || hat === 'sunhat' ? N.straw : hat === 'hardhat' ? N.plastic : N.felt);
-    const hs = (S.hair && S.hair.style) || 'short', hcol = (S.hair && S.hair.col) || '#3b2416';
+    const hs = S.fursuit ? 'curly' : (S.hair && S.hair.style) || 'short', hcol = S.fursuit && '#654c3b' || (S.hair && S.hair.col) || '#3b2416';
     let hair = { short: ['cap'], spiky: ['cap'], slick: ['slick'], buzz: ['buzz'], bald: [], long: ['long'], down: ['long'], wig: ['long'], wavy: ['long'], pony: ['slick', 'pony'], bun: ['slick', 'bun'], bob: ['bob'], curly: ['curly'], afro: ['curly'], mohawk: ['buzz', 'mohawk'] }[hs] || ['cap'];
     if (hat) hair = hair.includes('long') || hair.includes('bob') ? hair : hair.includes('pony') ? ['buzz', 'pony'] : hair.length ? ['buzz'] : [];   // short styles live under the hat
-    if (S.hood) hair = [];
+    if (S.hood) hair = ['buzz'];
     for (const h of hair) add('hair_' + h, hcol, N.cloth);
     const bearded = !fem && (S.beard || S.face === 'beard' || (S.acc || []).includes('beard3d'));
     if (bearded) {
@@ -23934,9 +24087,10 @@ const BurnsCast = {
     if (S.goggles) add('eyes_goggles', S.gogglesCol || '#e8a838', N.cloth);   // amber lenses, as the cartoon goggles
     // neck, hands: glow necklaces and glow sticks (emissive, any colour), beads, boa / lei, flower crown, held props
     const acc = S.acc || [], wire = typeof S.led === 'string' ? S.led :
-      acc.includes('elwire') ? (S.elCol || '#38f2ff') : null;
+      S.led || acc.includes('elwire') ? (S.elCol || '#38f2ff') : null;
     const neon = wire || pick(BURNS_CAST.NEON, 7);
-    if (acc.includes('ledNecklace') || acc.includes('ledPendants')) add('acc_ledneck', neon, N.cloth);
+    if (S.fursuit) add('acc_boa', S.fursuit.limb || '#ff8a5a', N.cloth);
+    else if (acc.includes('ledNecklace') || acc.includes('ledPendants')) add('acc_ledneck', neon, N.cloth);
     else if (acc.includes('boa') || acc.includes('lei')) add('acc_boa', acc.includes('boa') ? (S.boaCol || '#ff7ac8') : '#ff6a9a', N.cloth);
     else if (acc.includes('goldChain') || acc.includes('chain')) add('acc_beads', '#e0b848', N.cloth);
     else if (acc.includes('heartPendants')) add('acc_beads', '#ff5ab0', N.cloth);
@@ -23955,31 +24109,70 @@ const BurnsCast = {
   },
   // the procedural skin tones are bright, toy-like: a realistic albedo is about 8 % darker
   skinOf(S) { const c = this.lin(S.skin || '#c98c62').map(v => v * 0.84); return '#' + c.map(v => { v = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055; return Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0'); }).join(''); },
-  retire(key) {
-    const A = this.variants[key];
+  retire(key, cache = this.variants) {
+    const A = cache[key];
     BurnsSkinPBR.release(A);
     A.retired = true;
     // Sleeping parents of story scenes and cached portraits can still
     // reference the old animator. Drop the CPU mesh as well as its VBO.
     A.lods = null;
-    delete this.variants[key];
+    delete cache[key];
     this.n.released++;
   },
   // the composed asset of a recipe (cached; built on first use)
-  variant(rc) {
-    let A = this.variants[rc.key];
+  variant(rc, light = false) {
+    const cache = light ? this.distant : this.variants;
+    let A = cache[rc.key];
     if (A) { A.usedAt = ++this.useClock; return A; }
-    const keys = Object.keys(this.variants);
-    if (keys.length >= BURNS_CAST.CACHE_LIMIT) {
+    const keys = Object.keys(cache);
+    if (keys.length >= (light ? BURNS_CAST.DISTANT_LIMIT : BURNS_CAST.CACHE_LIMIT)) {
       let first = keys[0];
-      for (const k of keys) if (this.variants[k].usedAt < this.variants[first].usedAt) first = k;
-      this.retire(first);
+      for (const k of keys) if (cache[k].usedAt < cache[first].usedAt) first = k;
+      this.retire(first,cache);
     }
-    A = BurnsSkinPBR.build(this.doc, { name: 'cast:' + rc.key.slice(0, 40), skin: this.skinIndex(rc.X), parts: new Set(rc.parts), tint: rc.tint, pattern: rc.pattern, texShare: this.share, clipPrefix: rc.X + '_' });
+    A = BurnsSkinPBR.build(this.doc, { name: 'cast:' + rc.key.slice(0, 40), skin: this.skinIndex(rc.X), parts: new Set(rc.parts),
+      tint: rc.tint, pattern: rc.pattern, texShare: this.share, clipPrefix: rc.X + '_', clipBank:this.clips[rc.X], minLod:light ? 2 : 0 });
+    A.light = light;
     A.extras = Object.assign({}, A.extras, { unit: rc.height / Math.max(this.kit.bodies[rc.X].height || 1.7, 0.5) });
     if (rc.wire) A.wire = this.lin(rc.wire).map(v => 0.012 + 1.8*v);
-    A.usedAt = ++this.useClock; this.variants[rc.key] = A; this.n.built++;
+    A.usedAt = ++this.useClock; cache[rc.key] = A; this.n.built++;
     return A;
+  },
+  // Below ~40 screen pixels tall: weld a small grid in bind space once per outfit.
+  // Keep actual kit vertices (including UVs, weights and tints), discard collapsed
+  // triangles. No billboards, pose swaps, extra textures or new shader variants.
+  horizon(A) {
+    if (A.lods[3]) return;
+    let tris = 0, nv = 0;
+    const parts = A.lods[2].parts.map(p => {
+      const G = p.geo, f = new Float32Array(G.data), src = new Uint8Array(G.data);
+      const map = new Map(), remap = new Uint16Array(G.nv), chosen = [], costs = [];
+      for (let i = 0; i < G.nv; i++) {
+        const x = f[i*9]*14, y = f[i*9+1]*11, z = f[i*9+2]*13;
+        const u = Math.round(x), v = Math.round(y), w = Math.round(z), key = (u*128 + v)*128 + w;
+        let j = map.get(key);
+        if (j === undefined) { j = chosen.length; map.set(key,j); costs.push(Infinity); chosen.push(i); }
+        const d = (x-u)**2 + (y-v)**2 + (z-w)**2;
+        if (d < costs[j]) { chosen[j] = i; costs[j] = d; }
+        remap[i] = j;
+      }
+      const bytes = new Uint8Array(chosen.length*G.stride), indices = [], seen = new Set();
+      for (let j = 0; j < chosen.length; j++) {
+        const offset = chosen[j]*G.stride;
+        bytes.set(src.subarray(offset,offset + G.stride),j*G.stride);
+      }
+      for (let i = 0; i < G.count; i += 3) {
+        const a = remap[G.idx[i]], b = remap[G.idx[i+1]], c = remap[G.idx[i+2]];
+        if (a === b || a === c || b === c) continue;
+        const lo = Math.min(a,b,c), hi = Math.max(a,b,c);
+        const k = (lo*65536 + a+b+c-lo-hi)*65536 + hi;
+        if (!seen.has(k)) { indices.push(a,b,c); seen.add(k); }
+      }
+      nv += chosen.length; tris += indices.length/3;
+      return { ...p, geo:{ ...G, data:bytes.buffer, idx:new Uint16Array(indices), nv:chosen.length,
+        count:indices.length, vbo:null, ibo:null, gen:-1, u32:false } };
+    });
+    A.lods[3] = { parts, tris, nv };
   },
   skinIndex(X) {
     const J = this.doc.json; if (this._skinIdx && this._skinIdx[X] !== undefined) return this._skinIdx[X];
@@ -23989,7 +24182,7 @@ const BurnsCast = {
     const idx = (J.skins || []).findIndex(sk => sk.joints.some(j => { for (let p = j, k = 0; p >= 0 && k < 64; k++) { if (p === target) return true; p = nodes.findIndex(N => (N.children || []).includes(p)); } return false; }));
     return (this._skinIdx[X] = idx >= 0 ? idx : (X === 'F' ? 0 : 1));
   },
-  /* ---- per frame: who is realistic (nearest first, within MID, capped) ---- */
+  /* ---- per frame: who needs the expensive levels ---- */
   rank(g) {
     // Frame numbers restart in each world. Never reuse a previous scene's cast.
     if (this.rankedScene === g && this.frame === g.frameN) return;
@@ -24003,7 +24196,7 @@ const BurnsCast = {
     const who = g.dialog && g.dialog.open && g.dialog.cur && g.dialog.cur.who;
     const speaker = typeof who === 'string' && g.actor ? g.actor(who) : who;
     // this frame's draw list (fresh camera distances); characters in view first, then nearest
-    // hysteresis: whoever was realistic last frame keeps a 25 % distance bonus and 15 % more range, so characters at
+    // hysteresis: whoever used a detailed mesh last frame keeps a 25 % distance bonus and 15 % more range, so characters at
     // the edges of the caps don't flicker between the two looks
     const was = this._was || (this._was = new Set()), wasNear = this._wasNear || (this._wasNear = new Set());
     for (const a of g._drawList || g.actors) {
@@ -24017,10 +24210,8 @@ const BurnsCast = {
       if (a._castOk) list.push(a);
     }
     list.sort((p, q) => (q._inView ? 1 : 0) - (p._inView ? 1 : 0) || p._castD - q._castD);
-    for (let i = 0; i < list.length && i < BURNS_CAST.MAX + BURNS_CAST.OVERFLOW; i++) {
+    for (let i = 0; i < list.length && i < BURNS_CAST.MAX; i++) {
       const a = list[i];
-      a._castOverflow = i >= BURNS_CAST.MAX;
-      if (a._castOverflow && (!a._inView || a._d2 > 100)) continue;
       this.chosen.add(a);
       if (this.nearSet.size < BURNS_CAST.MAX_NEAR && a._d2 * (wasNear.has(a) ? 0.8 : 1) < near) this.nearSet.add(a);
     }
@@ -24029,7 +24220,8 @@ const BurnsCast = {
   },
   // Share a textured skeleton per crowd pose. No per-person asset or draw.
   crowdBatch(R, b, model) {
-    if (!this.ready || this.off() || !BurnsGL.progs.heroCrowd || b.lv > 1) return false;
+    if (this.off() || !BurnsGL.progs.heroCrowd) return false;
+    if (!this.ready) return !this.failed;
     const bank = b.bank;
     if (bank.failedCast) return false;
     if (!bank.cast || bank.cast.asset.retired || bank.generation !== this.generation) {
@@ -24045,15 +24237,66 @@ const BurnsCast = {
       }
     }
     const actor = bank.cast; actor.asset.usedAt = ++this.useClock;
+    if (b.lv === 2) this.horizon(actor.asset);
     if (!actor.sync(bank.ch)) return false;
     R.skinHero(actor.asset,actor.S.palette,actor.asset.nb,null,0,0.07,b);
     return true;
   },
-  bridge(a, g) {
+  // Helmets and hand tools are costume pieces, not a second body. Keep
+  // the original fire wicks on their gameplay pivots so contact stays exact.
+  gearModels: new Set(),
+  gear(model) {
+    if (model.castGear !== undefined) return model.castGear;
+    const S = model.spec;
+    const acc = (S.acc || []).filter(a => BURNS_CAST.GEAR.has(typeof a === 'string' ? a : a.kind));
+    const prop = BURNS_CAST.PROP[S.prop] ? null : S.prop;
+    const hat = S.hat && !this.HATS[S.hat.kind] ? S.hat : null;
+    if (!acc.length && !prop && !S.prop2 && !hat && !S.fursuit && (!S.costume || S.costume === 'none')) return model.castGear = null;
+    this.gearModels.add(model);
+    return model.castGear = BurnsRound.build({...S, acc, prop, hat},true,true);
+  },
+  drawGear(R, model, ch, B) {
+    const geo = this.gear(model);
+    if (!geo) return;
+    const bones = B.gearBones || (B.gearBones = new Float32Array(ch.nb*12));
+    bones.set(ch.bones);
+    const v = B.anchor || (B.anchor = [0,0,0]), o = BURNS_BONES.HEAD*12;
+    B.S.headPos(v);
+    for (let i = 0; i < 12; i += 4) {
+      for (let j = 0; j < 3; j++) bones[o+i+j] *= .63;
+      bones[o+i+3] = v[i/4] - bones[o+i+1]*BurnsRound.HD.cy;
+    }
+    if (!model.wicks || !model.wicks.length) {
+      if (model.spec.prop) {
+        B.S.jointPoint('mixamorig:RightHand',0,0,0,v);
+        const r = BURNS_BONES.PROP*12;
+        bones[r+3]=v[0]; bones[r+7]=v[1]; bones[r+11]=v[2];
+      }
+      if (model.spec.prop2) {
+        B.S.jointPoint('mixamorig:LeftHand',0,0,0,v);
+        const l = BURNS_BONES.TAIL*12;
+        bones[l+3]=v[0]; bones[l+7]=v[1]; bones[l+11]=v[2];
+      }
+    }
+    R.skin(geo,bones,ch.nb,ch.tint || null,0,.12);
+  },
+  drawDriver(R, driver, distance2) {
+    if (this.off()) return false;
+    if (!this.ready) return !this.failed;
+    const B = this.bridge(driver);
+    if (!B.sync(driver.ch)) return false;
+    const keep = BurnsSkinPBR.forceLod;
+    try {
+      BurnsSkinPBR.forceLod = distance2 > 16*16 ? 2 : 1;
+      R.skinHero(B.asset,B.seat(driver.car),B.asset.nb,null,0,BURNS_CAST.RIM);
+    } finally { BurnsSkinPBR.forceLod = keep; }
+    return true;
+  },
+  bridge(a, light = false) {
     let B = a.ch._castActor;
     const spec = a.model.spec;
-    if (!B || B.asset.retired || B.spec !== spec) {
-      const rc = this.recipe(spec, a.name || a.id), A = this.variant(rc);
+    if (!B || B.asset.retired || B.spec !== spec || B.asset.light !== light) {
+      const rc = this.recipe(spec, a.name || a.id), A = this.variant(rc,light);
       B = a.ch._castActor = new BurnsCastActor('cast', A, false); B.spec = spec; B.unit = A.extras.unit;
     }
     B.asset.usedAt = ++this.useClock;
@@ -24062,15 +24305,20 @@ const BurnsCast = {
   drawActor(g, R, a) {
     if (this.off() || !g || !a.ch || !a.model) return false;
     this.rank(g);
-    if (!this.chosen.has(a)) return false;
+    if (!this.eligible(a)) return false;
+    if (!this.ready) return !this.failed;
+    const light = !this.chosen.has(a) && (!a._inView || a._d2 > 11*11);
     let B;
-    try { B = this.bridge(a, g); } catch (e) { console.warn('BurnsCast: ' + (e && e.message || e)); a._castOk = false; return false; }
+    try { B = this.bridge(a, light); } catch (e) { console.warn('BurnsCast: ' + (e && e.message || e)); a._castOk = false; return false; }
     if (!B.sync(a.ch)) return false;
     // LOD: the near few may use LOD0; everyone else LOD1+
     const keep = BurnsSkinPBR.forceLod;
-    if (keep === null || keep === undefined) BurnsSkinPBR.forceLod = this.nearSet.has(a) ? null : (a._castOverflow || a._d2 > 15 * 15 ? 2 : 1);
+    if (light && a._d2 > 38*38) { this.horizon(B.asset); BurnsSkinPBR.forceLod = 3; }
+    else if (light) BurnsSkinPBR.forceLod = 2;
+    else if (keep == null) BurnsSkinPBR.forceLod = this.nearSet.has(a) ? null : (a._d2 > 15*15 ? 2 : 1);
     // a soft rim only: the toy figures' strong rim draws a bright false edge along realistic jaws
     try { B.draw(R, a.ch.tint || null, Math.min(BURNS_CAST.RIM, a.ch.rim === undefined ? 0.35 : a.ch.rim)); } finally { BurnsSkinPBR.forceLod = keep; }
+    if (a._d2 < 24*24 || (a.model.wicks && a.model.wicks.length)) this.drawGear(R,a.model,a.ch,B);
     if (R.pass !== 'shadow') { this.n.drawn++; if (this.nearSet.has(a)) this.n.near++; }
     return true;
   },
@@ -24084,7 +24332,8 @@ const BurnsCast = {
   },
   // the dialogue portrait: an NPC speaker (an actor, or { name, model } built from a spec) drawn realistic
   drawPortrait(R, who, model, ch) {
-    if (this.off() || !this.ready || !model || !model.spec) return false;
+    if (this.off() || !model || !model.spec) return false;
+    if (!this.ready) return !this.failed;
     const fake = { type: (who && who.type) || model.spec.kind, model, def: (who && who.def) || {} };
     if (!this.eligible(fake)) return false;
     let B = ch._castActor;
@@ -24092,7 +24341,10 @@ const BurnsCast = {
     B.asset.usedAt = ++this.useClock;
     if (!B.sync(ch)) return false;
     const keep = BurnsSkinPBR.forceLod, u = B.unit; BurnsSkinPBR.forceLod = 0; B.unit = u * BURNS_CAST.PORTRAIT_K; B._sc = NaN; B.sync(ch);
-    try { B.draw(R, null, BURNS_CAST.PORTRAIT_RIM); } finally { BurnsSkinPBR.forceLod = keep; B.unit = u; }
+    try {
+      B.draw(R, null, BURNS_CAST.PORTRAIT_RIM);
+      this.drawGear(R,model,ch,B);
+    } finally { BurnsSkinPBR.forceLod = keep; B.unit = u; }
     return true;
   },
   // a world's composed characters go with it (geometry and the GPU copies of the shared textures; the file stays)
@@ -24102,14 +24354,21 @@ const BurnsCast = {
     this.chosen.clear(); this.nearSet.clear();
     if (this._was) this._was.clear();
     if (this._wasNear) this._wasNear.clear();
+    for (const model of this.gearModels) {
+      if (model.castGear) BurnsGL.freeGeo(model.castGear);
+      delete model.castGear;
+    }
+    this.gearModels.clear();
     for (const k of Object.keys(this.variants)) this.retire(k);
+    for (const k of Object.keys(this.distant)) this.retire(k,this.distant);
     for (const k in this.share) BurnsSkinPBR.freeTex(this.share[k]);
     if (scene && scene.actors) for (const a of scene.actors) if (a.ch) a.ch._castActor = null;
   },
   stats() {
     let geo = 0, tris0 = 0; for (const k in this.variants) { const m = BurnsSkinPBR.memory(this.variants[k]); geo += m.geoMB; tris0 += this.variants[k].tris; }
+    for (const k in this.distant) geo += BurnsSkinPBR.memory(this.distant[k]).geoMB;
     let tex = 0; for (const k in this.share) tex += this.share[k].bytes || 0;
-    return { ready: this.ready, failed: this.failed, variants: Object.keys(this.variants).length, geoMB: +geo.toFixed(2), texMB: +(tex / 1048576).toFixed(2), chosen: this.chosen.size, near: this.nearSet.size, counters: Object.assign({}, this.n), avgTris0: Object.keys(this.variants).length ? Math.round(tris0 / Object.keys(this.variants).length) : 0 };
+    return { ready: this.ready, failed: this.failed, variants: Object.keys(this.variants).length, distant: Object.keys(this.distant).length, geoMB: +geo.toFixed(2), texMB: +(tex / 1048576).toFixed(2), chosen: this.chosen.size, near: this.nearSet.size, counters: Object.assign({}, this.n), avgTris0: Object.keys(this.variants).length ? Math.round(tris0 / Object.keys(this.variants).length) : 0 };
   }
 };
 if (typeof window !== 'undefined') {
@@ -37035,7 +37294,7 @@ try { window.BRADY_BURNS_W17 = BW17; } catch (e) { /* no window */ }
      iceDepot    ICE ICE PLAYA
      bikeShop    SPOKE & MIRRORS bike repair
      duck        THE DISCO DUCK (a broken-down art car that drives once it's fixed)
-     heartCar    the heart-topped sound car for the sunrise set (a silhouette DJ, no likeness)
+     heartCar    the heart-topped sound car for the sunrise set (an anonymous DJ, no likeness)
      workShade   Root Society's work shade (Shade Patrol) + crate steps
      generator, ampRack, cableRamp, kitchen stations, Brady's tipi decor (movers)
    ============================================================ */
@@ -37360,16 +37619,10 @@ BW17.B.heartCar = function (api, x, z, yaw) {
   out.booth = W(0, -4.2); out.boothY = 2.2; out.top = W(0, 5.4); out.topY = 3.05; out.floor = W(0, -16); out.ramp = W(4.2, -1.0); out.heart = W(0, -0.4);
   return out;
 };
-// the DJ: a small backlit silhouette at the decks (no face, no name, no lines)
-BW17.B.heartDJ = function (api, x, y, z, yaw) {
-  api.mesh(x, z, m => {
-    m.color('#0c0a10').shine(0);
-    m.limb(-0.1, 0, 0, -0.1, 0.85, 0, 0.09, 0.1, { seg: 6 }); m.limb(0.1, 0, 0, 0.1, 0.85, 0, 0.09, 0.1, { seg: 6 });
-    m.ellipsoid(0, 1.2, 0, 0.24, 0.42, 0.16, { seg: 10, rings: 7 });
-    m.limb(-0.22, 1.45, 0, -0.32, 1.05, 0.25, 0.06, 0.05, { seg: 5 }); m.limb(0.22, 1.45, 0, 0.36, 1.85, 0.12, 0.06, 0.05, { seg: 5 });
-    m.ball(0, 1.78, 0.02, 0.16, { seg: 10, rings: 7 }); m.push(); m.tf(0, 1.8, 0.02, 0, 0, Math.PI / 2); m.torus(0, 0, 0, 0.17, 0.025, { seg: 12, tseg: 3 }); m.pop();
-    return { cols: [], lights: [{ x: 0, y: 1.6, z: -0.5, s: 2.2, c: '#ff9ad0' }] };
-  }, { y, yaw, noAO: true });
+// An anonymous backlit performer using one of the city outfits.
+BW17.B.heartDJ = function (api,x,y,z,yaw) {
+  api.extra(x,z,{y,yaw,look:3,anim:'dj',phase:0});
+  api.glow(x-.5*Math.sin(yaw),y+1.6,z-.5*Math.cos(yaw),2.2,'#ff9ad0');
 };
 
 /* ---------------- Root Society's work shade (Shade Patrol) ---------------- */
@@ -37805,7 +38058,7 @@ BW17C.build = function (api, g) {
       hornLines: ['QUACK QUACK!', 'IT\'S THE DISCO DUCK!', 'Duck! Duck! DUCK!'], driveHint: 'DRIVING THE DISCO DUCK · JUMP = QUACK', when: () => !!BurnsSave.flag(17, 'duckFixed') };
     // the Disco Duck is Super Art Kart's Quackzilla (41_burns_artcars.js); the procedural duck where the models can't load
     S.duckCar = typeof BurnsArtCars !== 'undefined' && BurnsArtCars.canLoad() ? BurnsArtCars.vehicle(api, 'quackzilla', Object.assign(duck, { build: undefined, lit: !!BurnsSave.flag(17, 'duckFixed') })) : api.artCar(duck); }
-  // the heart car on the deep playa, a DJ silhouette at the decks, a crowd that never went to bed
+  // the heart car on the deep playa, an anonymous DJ at the decks, a crowd that never went to bed
   { const [h, r] = BW17C.SPOTS.heart, q = at(h, r); L.heartCar = BW17.B.heartCar(api, q[0], q[1], 0); L.heartFloor = L.heartCar.floor;
     BW17.B.heartDJ(api, L.heartCar.booth[0], L.heartCar.boothY, L.heartCar.booth[1], Math.PI);
     const f = L.heartFloor, rng = mulberry32(1747);
@@ -38049,7 +38302,7 @@ BW17C.hugStep = function (g, m, dt) {
   }
   const C = g.world && g.world.crowd;
   if (C && C.list) for (const it of C.list) {
-    if (S.hugged.has(it) || Math.abs(it.x - p.x) > R || Math.abs(it.z - p.z) > R || Math.hypot(it.x - p.x, it.z - p.z) > R) continue;
+    if (it.hidden || Math.abs((it.y || 0)-p.y)>1.5 || S.hugged.has(it) || Math.abs(it.x - p.x) > R || Math.abs(it.z - p.z) > R || Math.hypot(it.x - p.x, it.z - p.z) > R) continue;
     S.hugged.add(it); hug(it.x, it.y || 0, it.z, null); return;
   }
 };
@@ -39535,26 +39788,6 @@ const BurnsW8910Shape = {
       m.poly([P(tb, -h / 2), P(tb, h / 2), P(ta, h / 2), P(ta, -h / 2)], [[ub, reg.v1], [ub, reg.v0], [ua, reg.v0], [ua, reg.v1]], [cx, cy, cz]);
     }
     return m;
-  },
-  // simple soft person for big static crowds (no rig, merged into chunks, low-detail primitives)
-  person(m, x, z, yaw, rng, o) {
-    o = o || {};
-    const h = 0.9 + rng() * 0.25, skin = rng.pick(['#e8b996', '#c88a64', '#8a5a3a', '#f0c8a8', '#a86a4a']);
-    const top = rng.pick(BURNS_NEON.concat(['#2a2a34', '#f4f0e8', '#1a1a22', '#8a2a5a']));
-    const lo = m.lo; m.lo = true;
-    m.push(); m.tf(x, 0, z, yaw, 0, 0, h);
-    m.color(rng.pick(['#1a1a22', '#2a2a34', '#3a2a24', '#f4f0e8'])); m.limb(-0.11, 0.05, 0, -0.1, 0.8, 0, 0.09, 0.1); m.limb(0.11, 0.05, 0, 0.1, 0.8, 0, 0.09, 0.1);
-    m.color(top); m.roundBox(0, 1.12, 0, 0.5, 0.64, 0.3, 0.12);
-    const up = o.arms === 'up' || (o.arms !== 'down' && rng() < 0.45);
-    m.color(skin);
-    if (up) { m.limb(0.24, 1.36, 0, 0.4, 1.98, 0.05, 0.065, 0.055); m.limb(-0.24, 1.36, 0, -0.4, 1.98, 0.05, 0.065, 0.055); }
-    else { m.limb(0.28, 1.36, 0, 0.32, 0.88, 0.06, 0.065, 0.055); m.limb(-0.28, 1.36, 0, -0.32, 0.88, 0.06, 0.065, 0.055); }
-    m.ball(0, 1.64, 0, 0.17);
-    if (rng() < 0.55) { m.color(rng.pick(['#3a2a1a', '#1a1412', '#e8c870', '#ff9ad0', '#8a8a8a'])); m.ellipsoid(0, 1.68, -0.02, 0.18, 0.15, 0.18, { phi1: Math.PI / 2 }); }
-    if (rng() < 0.5) { m.color(rng.pick(BURNS_NEON), 1); m.torus(0, 1.42, 0, 0.17, 0.03); m.emissive(0); }
-    m.pop();
-    m.lo = lo;
-    return { glow: up ? [x, 2.05 * h, z] : null, col: top };
   }
 };
 
@@ -41058,6 +41291,7 @@ BurnsWorlds.register({
     { id: 'giant', name: 'The Giant', short: 'Defeat the GIANT Man!', type: 'boss', start: 'manual', requires: ['saucer'], tokenDirect: true, marker: { x: 0, z: 0 },
       desc: 'He grew. A lot. Hide from his neon flash (green rings are safe), dodge face fire and arm fireworks, bonk his head.', hint: 'The Man Pavilion', lockedDesc: 'Beat him on his saucer first.' }
   ],
+  crowdDist: 155,
   build(api, g) {
     // won but never finished (quit during the victory scene): finish now (src/42_burns_a_bossgate.js)
     BurnsBossGate.finale(api, 'giant', gg => BURNS_W8910_END.start(gg));
@@ -41191,12 +41425,20 @@ BURNS_W10.buildPromenade = function (api) {
 /* ---------------- the great circle: seated perimeter, crowd ring, glow sticks ---------------- */
 BURNS_W10.buildCircle = function (api) {
   const R = mulberry32(1010);
-  // static crowd (cheap: merged into chunks) in a huge ring around the Man, open to the promenade
+  // All three rows are instanced people. Keep the seated inner row, the
+  // original clear promenade and barrier, and a dedicated seed for the ring.
+  const crowd = api.extras([['burner',104],['greeter_f',17],['ledsuit',102],['furcoat',59],['burner',9],['tutu',24]]);
+  for (let look=0; look<2; look++) {
+    const seated = crowd.bank(look,'bw1213_floorsit',0).ch;
+    seated.update(.5); seated.compute();
+  }
   const ring = (r0, r1, n, sit) => {
     for (let i = 0; i < n; i++) {
-      const a = R() * TAU; if (Math.abs(BurnsM.wrap(a)) < 0.14) continue;
+      const a = (i+R.range(.22,.78))*TAU/n; if (Math.abs(BurnsM.wrap(a)) < 0.14) continue;
       const r = R.range(r0, r1), x = Math.sin(a) * r, z = Math.cos(a) * r;
-      api.mesh(x, z, m => { const out = sit ? BURNS_W10.seated(m, R) : BurnsW8910Shape.person(m, 0, 0, 0, R); if (out && out.glow && R() < 0.5) api.glow(x, out.glow[1] + 0.1, z, 0.55, R.pick(BURNS_NEON)); return { cols: [] }; }, { yaw: Math.atan2(-x, -z) + R.range(-0.4, 0.4) });
+      const look = sit ? i % 2 : 2 + (i + n/10) % 4, scale = R.range(.93,1.08);
+      api.extra(x,z,{look, scale, yaw:Math.atan2(-x,-z)+R.range(-.4,.4),
+        anim:sit ? 'bw1213_floorsit' : look === 2 ? 'cheer' : look === 4 ? 'idle' : 'dance', phase:0});
     }
   };
   ring(60, 63, 110, true);
@@ -41211,19 +41453,6 @@ BURNS_W10.buildCircle = function (api) {
   api.npc({ name: 'RANGER', type: 'ranger', seed: 102, x: 6, z: 80, yaw: Math.PI, lines: ['Stay behind the line, folks. Hydrate. Breathe. Cry if you need to.'] });
   api.checkpoint('cp_circle', 8, 84, { yaw: Math.PI, name: 'The Great Circle' });
 };
-// a seated burner for the inner perimeter
-BURNS_W10.seated = function (m, R) {
-  const top = R.pick(BURNS_NEON.concat(['#2a2a34', '#f4f0e8', '#8a2a5a'])), skin = R.pick(['#e8b996', '#c88a64', '#8a5a3a', '#f0c8a8']);
-  const lo = m.lo; m.lo = true;
-  m.color(R.pick(['#1a1a22', '#3a2a24', '#f4f0e8'])); m.limb(-0.11, 0.18, 0.05, -0.12, 0.16, 0.55, 0.09, 0.08); m.limb(0.11, 0.18, 0.05, 0.12, 0.16, 0.55, 0.09, 0.08);
-  m.color(top); m.roundBox(0, 0.5, -0.05, 0.48, 0.6, 0.28, 0.12);
-  m.color(skin); m.ball(0, 0.98, -0.04, 0.16);
-  if (R() < 0.5) { m.color(R.pick(['#3a2a1a', '#1a1412', '#e8c870', '#ff9ad0'])); m.ellipsoid(0, 1.02, -0.06, 0.17, 0.14, 0.17, { phi1: Math.PI / 2 }); }
-  m.color(skin); m.limb(0.24, 0.72, 0, 0.2, 0.5, 0.25, 0.06, 0.05); m.limb(-0.24, 0.72, 0, -0.2, 0.5, 0.25, 0.06, 0.05);
-  m.lo = lo;
-  return null;
-};
-
 /* ---------------- art cars around the outer ring ---------------- */
 // the ring's art cars, in order round the circle (the first six are the dark ones)
 BURNS_W10.CARS = ['whale_of_a_time', 'glitterfin', 'pyramid_scheme', 'jelly_jolt', 'quackzilla', 'turbo_escargot', 'dusty_doubloon', 'frosted_fury', 'dune_chomper'];
@@ -52707,7 +52936,7 @@ BW6.endParty = function (g, why) {
   const keep = clamp(0.45 + P.energy / 160, 0.3, 0.95);
   let f = 0;
   for (const a of Array.from(P.members)) { const fol = Math.random() < keep && a.id !== 'crustyvet'; if (fol) f++; BW6.leaveParty(g, a, fol); }
-  S.backN = 0; for (const b of S.back) b.on = false;
+  S.backN = 0; for (const b of S.back) { b.on = false; b.actor.hidden = true; }
   g.toast(why === 'move' ? `PARTY ON THE MOVE! ${f} FOLLOWERS` : 'THE PARTY FIZZLED');
 };
 BW6.talkPartygoer = function (g, a) {
@@ -52724,7 +52953,7 @@ BW6.talkPartygoer = function (g, a) {
 };
 BW6.updateParty = function (g, dt) {
   const S = BW6.state, P = S.party, c = S.car, p = g.player;
-  // back-row dancers (one puppet... drawn as simple crowd)
+  // back-row dancers
   if (!P || !P.on) { BW6.updateBack(g, dt, null); return; }
   P.t += dt; if (P.cool > 0) P.cool -= dt;
   // moving the car ends (moves) the party
@@ -52760,25 +52989,39 @@ BW6.updateParty = function (g, dt) {
     BW567K.after(g, 3.5, g2 => BW6.chadArrives(g2));
   }
 };
-// back-row dancers: lightweight crowd drawn by the BW6 back puppet
+// Back-row dancers use the same shared poses as the city, running in before they dance.
 BW6.updateBack = function (g, dt, P) {
   const S = BW6.state;
-  if (!S.backP) {
-    const geo = BW567K.geo('w6back', m => { for (let i = 0; i < 16; i++) { m.setBone(i); const col = BURNS_NEON[i % 7], skin = ['#e8b996', '#c88a5a', '#8a5a3a', '#f0c8a8'][i % 4]; m.color(col); BW567K.limb(m, 0, 0.25, 0, 0, 1.15, 0, 0.2, 0.17); m.color(i % 3 ? '#2a2a34' : '#3a2a4a'); BW567K.limb(m, -0.1, 0, 0, -0.1, 0.55, 0, 0.08); BW567K.limb(m, 0.1, 0, 0, 0.1, 0.55, 0, 0.08); m.color(skin); BW567K.ball(m, 0, 1.52, 0, 0.17); BW567K.limb(m, -0.2, 1.15, 0, -0.32, 1.75, 0.05, 0.05); BW567K.limb(m, 0.2, 1.15, 0, 0.32, 1.75, 0.05, 0.05); m.color(BURNS_NEON[(i + 3) % 7], 1); BW567K.ball(m, 0, 1.0, 0.17, 0.05, { seg: 5, rings: 3 }); m.emissive(0); } });
-    S.backP = new BW567Puppet(g, geo, 16); g.addBoss(S.backP);
-    for (let i = 0; i < 16; i++) S.back.push({ i, on: false, x: 0, z: 0, tx: 0, tz: 0, ph: Math.random() * 6 });
+  if (!S.back.length) {
+    const crowd = g.world.crowds([['burner',31],['tutu',15],['ledsuit',9],['furcoat',42]]);
+    for (let i = 0; i < 16; i++) {
+      const actor = crowd.add(0,0,{look:i%4,anim:'run',phase:0});
+      actor.hidden = true;
+      S.back.push({ i, actor, on:false, x:0, z:0, tx:0, tz:0, ph:Math.random()*6 });
+    }
   }
-  const B = S.backP;
   let n = 0;
   const want = P && P.on ? Math.min(16, Math.floor(Math.max(0, P.members.size - 6) * 0.6 + P.energy / 12)) : 0;
   for (const b of S.back) {
     if (b.on && n >= want) b.on = false;
     if (!b.on && n < want && P) { b.on = true; const a = Math.random() * TAU, r = 30 + Math.random() * 15; b.x = P.x + Math.sin(a) * r; b.z = P.z + Math.cos(a) * r; const ang = (b.i * 2.399 + 1.2) % TAU, rad = 11 + (b.i % 4) * 1.4; b.tx = P.x + Math.sin(ang) * rad; b.tz = P.z + Math.cos(ang) * rad; }
-    if (!b.on) { B.off(b.i); continue; }
+    const actor = b.actor;
+    actor.hidden = !b.on;
+    if (!b.on) continue;
     n++;
-    const dx = b.tx - b.x, dz = b.tz - b.z, d = Math.hypot(dx, dz), t = g.time + b.ph;
-    if (d > 0.4) { const s = Math.min(d, 4.5 * dt); b.x += dx / d * s; b.z += dz / d * s; B.set(b.i, b.x, g.world.height(b.x, b.z) + Math.abs(Math.sin(t * 9)) * 0.08, b.z, Math.atan2(dx, dz)); }
-    else B.set(b.i, b.x, g.world.height(b.x, b.z) + Math.abs(Math.sin(t * 8.2)) * 0.22, b.z, Math.atan2(S.trailer.x - b.x, S.trailer.z - b.z) + Math.sin(t * 2) * 0.4, 0, Math.sin(t * 4.1) * 0.12);
+    const dx = b.tx-b.x, dz = b.tz-b.z, d = Math.hypot(dx,dz);
+    const anim = d > .4 ? 'run' : 'dance';
+    if (anim !== actor.anim) {
+      actor.anim = anim;
+      actor.bank = g.world.crowd.bank(actor.look,anim,0);
+      actor.bankFar = null;
+    }
+    if (d > .4) {
+      const step = Math.min(d,4.5*dt);
+      b.x += dx/d*step; b.z += dz/d*step;
+      actor.yaw = Math.atan2(dx,dz);
+    } else actor.yaw = Math.atan2(S.trailer.x-b.x,S.trailer.z-b.z) + Math.sin((g.time+b.ph)*2)*.28;
+    actor.x = b.x; actor.z = b.z; actor.y = g.world.height(b.x,b.z);
   }
   S.backN = n;
 };
@@ -53175,7 +53418,7 @@ BurnsWorlds.get(6).dbg = BW6;
    BRADY GOES TO BURNING MAN — World 7 (id 7; its number in play order comes from BurnsWorlds.label): SUNRISE SET (pre-dawn -> sunrise)
    Deep playa at dawn. HEARTBEAT, a heart-topped sound art car (our own design),
    parks for the legendary sunrise set. The sun comes up as Brady earns tokens.
-   The DJ at the decks is a small respectful silhouette; nobody puts words in
+   The DJ at the decks is an anonymous performer; nobody puts words in
    his mouth. Burners just name-drop him in their chatter.
    Missions (Burn Tokens):
      race       Beat the Sunrise       timed yellow-bike ride across deep playa to the heart car
@@ -53519,19 +53762,19 @@ BW7.buildWanderers = function (api, g) {
   api.pickup('bag:shrooms', 132, 0.9, -64); api.pickup('bag:khole', -120, 0.9, -60); api.pickup('water', 60, 0.9, -60); api.pickup('water', -60, 0.9, 80);
 };
 
-/* ============================================================ puppets: the pulsing heart, the DJ silhouette, the Queen's throne + drones ============================================================ */
+/* ============================================================ puppets: the pulsing heart, the DJ, the Queen's throne + drones ============================================================ */
 BW7.makePuppets = function (g) {
   const S = BW7.state;
   const hGeo = BW567K.geo('w7heart', m => {
     m.setBone(0); m.color('#ff2a6a', 0.55).shine(2); BW567K.pillow(m, BW567K.heartOutline(44), 0.29, { rings: 7, capCol: '#ff3a7a' }); m.emissive(0).shine(0);
     m.color('#ffd0e0', 0.9); m.push(); m.tf(-0.16, 0.18, 0.15); BW567K.ellip(m, 0, 0, 0, 0.08, 0.05, 0.02); m.pop(); m.emissive(0);
-    // bone 1: the DJ, a small respectful silhouette with headphones
-    m.setBone(1); m.color('#14101c'); BW567K.limb(m, 0, 0.0, 0, 0, 0.95, 0, 0.17, 0.2); BW567K.ball(m, 0, 1.2, 0, 0.15); BW567K.limb(m, -0.22, 0.85, 0, -0.32, 0.45, 0.25, 0.05); BW567K.limb(m, 0.22, 0.85, 0, 0.38, 0.95, 0.18, 0.05);
-    m.color('#26202e'); m.push(); m.tf(0, 1.2, 0, 0, 0, Math.PI / 2); BW567K.torus(m, 0, 0, 0, 0.17, 0.025, { seg: 12, tseg: 3 }); m.pop();
   });
-  const H = new BW567Puppet(g, hGeo, 2); S.heartP = H; g.addBoss(H);
+  const H = new BW567Puppet(g, hGeo, 1); S.heartP = H; g.addBoss(H);
   const C = BW7.CAR;
-  S.heartPos = [C.x, 10.6, C.z - 3.6]; S.djPos = [C.x, 6.0, C.z + 0.6];
+  S.heartPos = [C.x, 10.6, C.z - 3.6];
+  // A generic performer at the deck, with no real-world likeness.
+  S.performer = g.world.crowds([['ledsuit',72]]).add(C.x,C.z+.6,{y:6,look:0,anim:'dj',phase:0});
+  S.performer.hidden = !S.on;
   // the Glitter Queen's content throne (bone 0) + six drones (1..6)
   const qGeo = BW567K.geo('w7queen', m => {
     m.setBone(0); m.color('#ffd84a').shine(3); BW567K.lathe(m, 0, -0.5, 0, [[0, 0], [1.6, 0.05], [1.8, 0.3], [1.6, 0.55], [0, 0.6]], { seg: 20 }); m.color('#ff9ad8', 0.4); BW567K.torus(m, 0, -0.18, 0, 1.75, 0.07, { seg: 22, tseg: 4 }); m.emissive(0);
@@ -53547,7 +53790,8 @@ BW7.updateCar = function (g, dt) {
   const beat = g.time * (122 / 60), k = Math.pow(Math.abs(Math.sin(beat * Math.PI)), 8);
   const sc = 9 * (1 + (S.on ? 0.035 : 0.01) * k);
   H.set(0, S.heartPos[0], S.heartPos[1], S.heartPos[2], 0, 0, Math.sin(g.time * 0.5) * 0.02, sc);
-  if (S.on) H.set(1, S.djPos[0], S.djPos[1] + Math.abs(Math.sin(beat * Math.PI)) * 0.06, S.djPos[2], Math.sin(g.time * 0.6) * 0.3, Math.abs(Math.sin(beat * Math.PI)) * 0.08); else H.off(1);
+  S.performer.hidden = !S.on;
+  S.performer.yaw = Math.sin(g.time*.6)*.3;
   S.pulse = k;
   // confetti cannons on the drop (every 32 beats)
   const bar = Math.floor(beat / 32);
