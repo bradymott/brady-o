@@ -3302,7 +3302,7 @@ const BurnsSave = {
       lastWorld: 1,
       checkpoint: {},            // worldId -> checkpoint id (resume point)
       pack: {},                  // Brady's backpack: itemId -> count (ground scores, quest items)
-      settings: { camSens: 1, invertY: false, autoCam: true, cam: 'normal', gfx: 'auto', guide: false, follow: true, cameraVersion: 2, ride: 'ebike' }   // guide arrow, camera behind Brady, city bike (41_burns_nav.js)
+      settings: { camSens: 1, invertY: false, autoCam: true, cam: 'normal', gfx: 'auto', mainGuide: true, sideGuide: true, follow: true, cameraVersion: 2, ride: 'ebike' }   // guide arrow, camera behind Brady, city bike (41_burns_nav.js)
     };
   },
   get() {
@@ -3319,6 +3319,13 @@ const BurnsSave = {
           (typeof v !== 'object' || Array.isArray(v)))) d[k] = def[k];
     }
     if (!Number.isFinite(d.glow) || d.glow < 0) d.glow = 0;
+    // The old city always showed a story direction. Carry the old optional
+    // guide preference across to side quests once. Afterwards both are independent.
+    const migrateGuide = typeof d.settings.guide === 'boolean';
+    if (migrateGuide) {
+      if (d.settings.sideGuide === undefined) d.settings.sideGuide = d.settings.guide;
+      delete d.settings.guide;
+    }
     // Existing installations also start behind Brady once. Subsequent choices stick.
     const migrateCamera = !d.settings.cameraVersion;
     if (migrateCamera) { d.settings.cam = 'normal'; d.settings.follow = true; }
@@ -3328,7 +3335,7 @@ const BurnsSave = {
       this._migrated = d;
       // progression follows BURNS_WORLD_ORDER: every finished world unlocks the next one in the
       // sequence (migrates saves made under older orders, e.g. finished 2 -> unlock 16). Nothing is re-locked.
-      let changed = migrateCamera;
+      let changed = migrateCamera || migrateGuide;
       for (const id of BURNS_WORLD_ORDER) { if (!d.worldDone[id]) continue; const nx = BurnsWorlds.next(id); if (nx && !d.unlocked[nx]) { d.unlocked[nx] = true; changed = true; } }   // next() skips unregistered ids
       // ground scores arrived with world 16: saves that already got past it keep their baggies
       if (!d.flags['0:groundscore'] && BURNS_WORLD_ORDER.some(id => d.worldDone[id] && BURNS_WORLD_ORDER.indexOf(id) > BURNS_WORLD_ORDER.indexOf(16))) { d.flags['0:groundscore'] = true; changed = true; }
@@ -3590,7 +3597,7 @@ const BurnsUIKit = {
     ctx.strokeStyle = focused ? '#ffd84a' : b.primary ? 'rgba(255,255,255,0.55)' : 'rgba(255,255,255,0.18)'; ctx.lineWidth = focused ? 2.5 : 1.2;
     burnsRR(ctx, b.x, y, b.w, b.h, Math.min(16, b.h / 2)); ctx.stroke();
     ctx.fillStyle = 'rgba(255,255,255,0.18)'; burnsRR(ctx, b.x + 4, y + 3, b.w - 8, b.h * 0.38, Math.min(12, b.h / 3)); ctx.fill();
-    ctx.fillStyle = b.disabled ? 'rgba(255,255,255,0.4)' : '#ffffff';
+    ctx.fillStyle = b.disabled ? 'rgba(255,255,255,0.4)' : b.textColor || '#ffffff';
     ctx.font = `${b.size || Math.min(16, b.h * 0.36)}px ${FONT_DISPLAY}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(b.label, b.x + b.w / 2, y + b.h / 2 + 1);
     ctx.restore();
@@ -14958,7 +14965,7 @@ class BurnsMissions {
     if (m.state === 'locked') return false;
     m.state = 'active'; m.n = 0; m.t = 0; m.data = {};
     if (m.def.time) m.left = m.def.time;
-    this.tracked = id;
+    this.track(id);
     const pl = this.g.player;
     m.used = !m.def.use || !!(pl && pl.power === m.def.use && pl.powerT > 0);
     if (!quiet && !m.def.silent) { this.g.banner(m.def.side ? 'SIDE QUEST' : 'MISSION', m.def.name, { col: m.def.side ? '#ffb0d8' : '#38f2ff' }); burnsSfx('select2', null, 'select'); }
@@ -15007,13 +15014,14 @@ class BurnsMissions {
       if (!m.def.silent) g.banner(m.def.side ? 'SIDE QUEST DONE!' : 'DONE!', m.def.name, { col: '#7aff5a', small: true });
     }
     if (m.def.reward) { const txt = g.grant(m.def.reward, { quiet: true }); if (txt) { g.banner('REWARD', txt, { col: '#7aff5a', small: true }); burnsSfx('gift', { vol: 0.6 }, 'pick'); } }
+    g.navTT = 0;
     if (this.tracked === m.id) this.tracked = null;
     if (m.def.hold && g.player && g.player.held === m.def.hold) g.player.hold(null);
     this.refresh();
   }
   fail(id, why) {
     const m = this.get(id); if (!m || m.state !== 'active') return;
-    m.state = 'available';
+    m.state = 'available'; this.g.navTT = 0;
     if (m.def.hold && this.g.player && this.g.player.held === m.def.hold) this.g.player.hold(null);
     if (m.def.onFail) m.def.onFail(this.g, m);
     this.g.banner('MISSION FAILED', why || m.def.name, { col: '#ff4a4a', small: true });
@@ -15054,7 +15062,7 @@ class BurnsMissions {
   // Brady used a backpack item / power-up: satisfies active missions with use: id
   noteUse(id) { for (const m of this.list) if (m.state === 'active' && m.def.use === id && !m.used) { m.used = true; if (!m.def.silent) this.g.toast(`${BurnsPack.get(id).name} \u2713 ${m.def.short || m.def.name}`); } }
   used(id) { const m = this.get(id); return !!(m && m.used); }
-  track(id) { const m = this.get(id); if (m && m.state === 'active') this.tracked = id; }
+  track(id) { const m = this.get(id); if (m && m.state === 'active') { this.tracked = id; this.g.navTT = 0; } }
   side() { return this.list.filter(m => m.def.side); }
   // the next thing to do (for the HUD tracker): the tracked mission, else the latest active one
   tracker() {
@@ -15360,11 +15368,14 @@ class BurnsPlayScene {
     const r = clamp(Math.min(W, H) * 0.105, 36, 58) * s;
     const safeL = Math.max(16, insets.l), safeR = Math.max(16, insets.r), safeB = Math.max(14, insets.b);
     const portrait = H > W;
-    let jx = W - safeR - r * 1.35, jy = H - safeB - r * (portrait ? 2.0 : 1.4);
+    // Leave two 24px route labels and a gap below the portrait controls.
+    // Reserve the space even with one route so completing a quest never moves a button.
+    const bottom = portrait && typeof BurnsNav !== 'undefined' ? Math.max(safeB, BurnsUI.safe().b + 60 - r * .88) : safeB;
+    let jx = W - safeR - r * 1.35, jy = H - bottom - r * (portrait ? 2.0 : 1.4);
     let ax = jx - r * 2.35, ay = jy - r * 0.15;
     let cx = jx - r * 0.2, cy = jy - r * 2.35;
     let bx = ax - r * 0.05, by = ay - r * 2.15;
-    let sx = safeL + r * 2.0, sy = H - safeB - r * (portrait ? 2.4 : 1.9);
+    let sx = safeL + r * 2.0, sy = H - bottom - r * (portrait ? 2.4 : 1.9);
     if (lefty) { jx = W - jx; ax = W - ax; cx = W - cx; bx = W - bx; sx = W - sx; }
     L.jump = { x: jx, y: jy, r: r * 1.12 }; L.action = { x: ax, y: ay, r: r * 0.9 }; L.stickHome = { x: sx, y: sy, r: r * 1.15 };
     L.pause = { x: lefty ? safeL + 24 : W - safeR - 24, y: Math.max(12, insets.t) + 24, r: 22 }; L.r = r;
@@ -17049,7 +17060,7 @@ const BurnsUI = {
     if (g.pauseTab === 'missions') {
       list.push({ x: Math.max(14, insets.l + 8), y: Math.max(12, insets.t + 6), w: 92, h: 38, label: '◀ BACK', fn: () => { g.pauseTab = 'main'; g.buildPause(); } });
     } else if (g.pauseTab === 'settings') {
-      const two = H < 620, cw2 = two ? Math.min(250, (W - 60) / 2) : bw;
+      const two = H < 620 && (W > H || H - insets.t - insets.b < 532), cw2 = two ? Math.min(250, (W - 60) / 2) : bw;
       const x0 = two ? (W - cw2 * 2 - 12) / 2 : x;
       const row = (label, val, fn, i) => ({ x: two ? x0 + (i % 2) * (cw2 + 12) : x0, y: 0, w: cw2, h: 38, label: `${label}: ${val}`, size: 12, fn: () => { fn(); BurnsSave.save(); g.buildPause(); } });
       const pct = v => Math.round(v * 100) + '%', cyc = (v, a) => a[(a.indexOf(v) + 1) % a.length];
@@ -17071,15 +17082,19 @@ const BurnsUI = {
       }, list.length));
       // Leave the back button above the home indicator even with every
       // optional row unlocked, in landscape and on short portrait screens.
+      // On short landscape screens, share an odd last row with Back.
+      const inlineBack = two && list.length % 2 === 1;
+      const back = { x: W/2 - bw/2, w:bw, h:40, label:'◀ BACK', primary:true, fn: () => { g.pauseTab = 'main'; g.buildPause(); } };
+      if (inlineBack) { back.x = x0 + cw2 + 12; back.w = cw2; list.push(back); }
       const rows = two ? Math.ceil(list.length / 2) : list.length;
-      const bottom = H - Math.max(8, insets.b + 4) - 46;
+      const bottom = H - Math.max(8, insets.b + 4) - (inlineBack ? 0 : 46);
       const y0 = Math.max(insets.t + 56, two ? 58 : Math.min(H * .2, bottom - rows * 46));
       const step = Math.min(46, (bottom - y0) / rows);
       list.forEach((button, i) => {
         button.y = y0 + (two ? Math.floor(i / 2) : i) * step;
         button.h = Math.min(38, step - 4);
       });
-      list.push({ x: W / 2 - bw / 2, y: y0 + rows * step + 6, w: bw, h: 40, label: '◀ BACK', primary: true, fn: () => { g.pauseTab = 'main'; g.buildPause(); } });
+      if (!inlineBack) { back.y = y0 + rows * step + 6; list.push(back); }
     } else {
       const items = [['RESUME', () => g.closePause(), true]];
       items.push(['VIEW: ' + BURNS_CAM_LABELS[g.camMode || 'normal'], () => {
@@ -17087,9 +17102,11 @@ const BurnsUI = {
         g.setCamMode(BURNS_CAM_MODES[(i + 1) % BURNS_CAM_MODES.length], true);
         g.buildPause(); g.pauseUI.focus = 1;
       }]);
+      if (typeof BurnsNav !== 'undefined') {
+        for (const b of BurnsNav.arrowButtons(g)) items.push([b.label, b.fn, false, b.textColor]);
+      }
       if (typeof BurnsTestJump !== 'undefined' && BurnsTestJump.on()) items.push(['TEST: JUMP TO WORLD', () => BurnsTestJump.open(g)]);
       items.push([BurnsSave.hasItem('www') ? 'WHAT WHERE WHEN' : 'MISSIONS', () => { g.pauseTab = 'missions'; g.buildPause(); burnsSfx('map_open'); }]);
-      if (typeof BurnsNav !== 'undefined') items.push(['GUIDE ARROW: ' + (BurnsNav.on('guide') ? 'ON' : 'OFF'), () => { BurnsNav.toggle('guide'); g.buildPause(); }]);
       if (g.missions.side().length) items.push(['SIDE QUESTS', () => { g.boardTab = g.boardTab || 'available'; g.pauseTab = 'board'; g.menuScroll = 0; g.buildPause(); burnsSfx('map_open'); }]);
       if (g.packVisible()) { const n = BurnsPack.total(); items.push([n ? `BACKPACK (${n})` : 'BACKPACK', () => { g.pauseTab = 'pack'; g.menuScroll = 0; g.buildPause(); burnsSfx('map_open'); }]); }
       // an entered place (open world) is left back into the city; the open world itself has a fast-travel map
@@ -17099,11 +17116,11 @@ const BurnsUI = {
       items.push(['SETTINGS', () => { g.pauseTab = 'settings'; g.buildPause(); }]);
       items.push(['QUIT TO TITLE', () => { g.paused = false; g.quit(false); }]);
       // one column, or two when the screen is too short (landscape phones)
-      const cols = items.length * 50 > H - Math.max(insets.t + 76, 60) - 24 ? 2 : 1, rows = Math.ceil(items.length / cols);
+      const cols = items.length * (W < 500 ? 38 : 50) > H - Math.max(insets.t + 76, 60) - 24 ? 2 : 1, rows = Math.ceil(items.length / cols);
       const cw = cols === 2 ? Math.min(240, (W - 70) / 2) : bw, x0 = (W - (cols * cw + (cols - 1) * 14)) / 2;
       const step = Math.min(50, (H - insets.t - insets.b - 94) / rows);
       const y0 = Math.max(insets.t + 76, (H - rows * step) / 2 + 15);
-      items.forEach((it, i) => { const c = i % cols, r = Math.floor(i / cols); list.push({ x: x0 + c * (cw + 14), y: y0 + r * step, w: cw, h: step - 8, label: it[0], fn: it[1], primary: it[2] }); });
+      items.forEach((it, i) => { const c = i % cols, r = Math.floor(i / cols); list.push({ x: x0 + c * (cw + 14), y: y0 + r * step, w: cw, h: step - 8, label: it[0], fn: it[1], primary: it[2], textColor: it[3] }); });
     }
     list.focus = 0;
     return list;
@@ -28117,11 +28134,8 @@ try { if (typeof window !== 'undefined') window.BRADY_BURNS = Object.assign(wind
 /* ============================================================
    BRADY GOES TO BURNING MAN — getting around: the guide arrow, the pause-menu map page, RUN,
    the "camera behind Brady" setting and the e-bike (docs/BURNS_GUIDE.md §10.1).
-   - Guide arrow (pause menu GUIDE ARROW, saved as settings.guide): a glowing arrow on the ground in front of Brady (kept in
-     view: beside him when the target is dead ahead or behind the camera)
-     pointing at the current objective, its name and distance, and a ring + beam at the spot. Where it points:
-     def.guide(g) if the world has one (BurnsNav.guides[worldId] works too), else the engine's reading of the
-     missions (BurnsNav.defaultTargets). Sprites only: no extra draw calls.
+   - Yellow main objectives and cyan side quests have independent switches. Resolve targets together four times a
+     second. Keep both bearings live every step and use the same targets on the map, including when the HUD is off.
    - Map page: worlds with def.cityMap (the open city) get a full-screen map in the pause menu.
    - RUN: a touch button (tap: on until Brady stops) and Shift (hold). x1.4 on-foot speed.
    - Camera behind Brady (settings.follow): the camera turns to face where he faces or rides.
@@ -28132,7 +28146,8 @@ try { if (typeof window !== 'undefined') window.BRADY_BURNS = Object.assign(wind
 const BURNS_NAV = {
   runMul: 1.4,                                   // RUN: 7.6 -> 10.6 m/s
   ebike: { maxSpeed: 18, accel: 10, turn: 2.8 }, // the yellow bike: 12.5, 9, 3.2
-  col: [0.3, 0.95, 1], hex: '#4cf2ff',           // the guide's colour
+  col: [0.3, 0.95, 1], hex: '#4cf2ff',
+  gold: [1, .847, .29], mainHex: '#ffd84a',
   arrive: 4                                      // m: closer than this, the arrow hides (the ring stays)
 };
 
@@ -28146,8 +28161,20 @@ const BurnsNav = {
     if (k === 'ride') s.ride = s.ride === 'bike' ? 'ebike' : 'bike'; else s[k] = !s[k];
     BurnsSave.save(); burnsSfx('select');
   },
+  arrowButtons(g) {
+    return ['mainGuide', 'sideGuide'].map((key, i) => {
+      const enabled = this.on(key);
+      return { label: (i ? 'SIDE ARROW' : 'MAIN ARROW') + (enabled ? ': ON' : ': OFF'),
+        textColor: enabled ? (i ? BURNS_NAV.hex : BURNS_NAV.mainHex) : '#cbc5da',
+        fn: () => {
+          const focus = g.pauseUI.focus;
+          this.toggle(key); g.navTT = 0; g.buildPause(); g.pauseUI.focus = focus;
+        } };
+    });
+  },
   settingsRows(g, add) {
-    add('GUIDE ARROW', this.on('guide') ? 'ON' : 'OFF', () => this.toggle('guide'));
+    for (const k of ['mainGuide', 'sideGuide']) add(k === 'mainGuide' ? 'MAIN ARROW' : 'SIDE ARROW',
+      this.on(k) ? 'ON' : 'OFF', () => { this.toggle(k); g.navTT = 0; });
     add('CAMERA BEHIND BRADY', this.on('follow') ? 'ON' : 'OFF', () => this.toggle('follow'));
     if (BurnsSave.hasItem('ebike')) add('CITY BIKE', this.on('ride') ? 'E-BIKE' : 'YELLOW BIKE', () => this.toggle('ride'));
   },
@@ -28159,7 +28186,7 @@ const BurnsNav = {
     if (typeof v === 'string') { const a = g.actor(v); return a && !a.removed && !a.hidden ? { x: a.x, z: a.z, y: a.y, label: label || a.def.name } : null; }
     if (Array.isArray(v)) return typeof v[0] === 'number' ? { x: v[0], z: v[1], label } : null;
     if (v.def && v.ch && v.x !== undefined) return { x: v.x, z: v.z, y: v.y, label: label || v.def.name };
-    if (typeof v.x === 'number' && typeof v.z === 'number') return { x: v.x, z: v.z, y: v.y, label: v.label || label, col: v.col, story: v.story };
+    if (typeof v.x === 'number' && typeof v.z === 'number') return { x: v.x, z: v.z, y: v.y, label: v.label || label, mission: v.mission, story: v.story, side: v.side, col: v.col };
     return null;
   },
   list(g, v, label) {
@@ -28197,7 +28224,7 @@ const BurnsNav = {
     for (const P of g.pickups.items) {
       if (P.taken || P.base !== 'token' || (P.gate && g.missions.state(P.mission) !== 'active')) continue;
       const dx = P.x - p.x, dz = P.z - p.z;
-      if (dx * dx + dz * dz < 120 * 120) out.push({ x: P.x, z: P.z, y: P.y0, label: 'BURN TOKEN', col: '#ffd84a' });
+      if (dx * dx + dz * dz < 120 * 120) out.push({ x: P.x, z: P.z, y: P.y0, label: 'BURN TOKEN', mission: P.mission });
     }
     if (out.length > 1) this.near(g, out);
   },
@@ -28215,7 +28242,7 @@ const BurnsNav = {
       const t = this.missionTargets(g, m); if (!t.length) continue;
       for (const q of t) { q.mission = m.id; if (out.length) q.sec = true; out.push(q); }
     }
-    if (!out.length && !(g.boss && g.boss.active && !g.boss.defeated)) {
+    if (!out.some(q => !M.get(q.mission)?.def.side) && !(g.boss && g.boss.active && !g.boss.defeated)) {
       const giv = [];
       for (const m of M.list) {
         if (m.state !== 'available' || m.def.side || m.def.secret || m.def.start === 'auto' || m.def.start === 'trigger') continue;
@@ -28234,14 +28261,56 @@ const BurnsNav = {
     if (fn) { try { const v = fn(g); if (v !== undefined) return this.list(g, v); } catch (e) { if (!this._err) { this._err = true; console.error('burns guide', e); } } }
     return this.defaultTargets(g);
   },
-  // g.navGuide: the arrow's target this step ({x, z, label, dist, yaw}); g.navTargets: everything worth highlighting
+  // With no accepted quest, offer the closest unlocked, visible quest giver.
+  // Only allocate a target for the winner. Skip auto starts and hidden secrets.
+  nextSide(g) {
+    let best = Infinity, actor, id;
+    for (const m of g.missions.list) {
+      const d = m.def;
+      if (!d.side || !d.giver || m.state !== 'available' || d.secret || d.start === 'auto' || d.start === 'trigger') continue;
+      const a = g.actor(d.giver);
+      if (!a || a.hidden || a.removed || a.defeated) continue;
+      const dx = a.x - g.player.x, dz = a.z - g.player.z, d2 = dx*dx + dz*dz;
+      if (d2 < best) { best = d2; actor = a; id = m.id; }
+    }
+    return actor && { x: actor.x, y: actor.y, z: actor.z, label: 'TALK TO ' + (actor.def.name || 'THEM'), mission: id, side: true };
+  },
   refresh(g) {
-    g.navTargets = this.targets(g);
-    const T = g.navTargets[0];
-    if (!T) { g.navT0 = null; return; }
-    const dest = g.navT0 || (g.navT0 = {});
-    dest.x = T.x; dest.z = T.z; dest.y = T.y;
-    dest.label = T.label || 'GO HERE'; dest.col = T.col; dest.story = T.story;
+    const all = this.targets(g), M = g.missions;
+    let main = null, side = null;
+    for (const q of all) {
+      if (q.side || (q.mission && M.get(q.mission)?.def.side)) { if (!side) side = q; }
+      else if (!main) main = q;
+    }
+    // World-specific boss instructions replace only the main objective.
+    if (!side && M && g.player && !(g.boss && g.boss.active && !g.boss.defeated)) {
+      let active = false;
+      for (const m of M.list) if (m.def.side && m.state === 'active') {
+        active = true;
+        const q = this.missionTargets(g, m)[0];
+        if (q && (!side || m.id === M.tracked)) { side = q; side.mission = m.id; }
+      }
+      if (!active) side = this.nextSide(g);
+      if (side) all.push(side);
+    }
+    // Keep the first suggestion of each category above alternative stops on the map.
+    for (const q of all) {
+      q.side = !!(q.side || (q.mission && M.get(q.mission)?.def.side));
+      q.col = q.side ? BURNS_NAV.hex : BURNS_NAV.mainHex;
+      q.sec = q !== main && q !== side;
+    }
+    if (main && side && all[1]?.sec) {
+      const other = all[0] === main ? side : main;
+      all.splice(all.indexOf(other),1); all.splice(1,0,other);
+    }
+    g.navTargets = all;
+    g.navMainTarget = main; g.navSideTarget = side;
+  },
+  bearing(T, p) {
+    if (!T) return null;
+    const dx = T.x - p.x, dz = T.z - p.z;
+    T.dist = Math.hypot(dx, dz); T.yaw = Math.atan2(dx, dz);
+    return T;
   },
   /* ---------- per simulation step (before Brady moves) ---------- */
   step(g, dt) {
@@ -28262,14 +28331,16 @@ const BurnsNav = {
     const v = p.vehicle;
     if (v && v.ebike && !g._eOn) { g._eOn = true; burnsSfx('ebike_on', { pitch: 1.6, vol: 0.5 }, 'powerup'); if (!BurnsSave.flag(0, 'ebikeRode')) { BurnsSave.flag(0, 'ebikeRode', true); g.toast('E-BIKE! HOLD THE STICK AND HANG ON'); } }
     if (!(v && v.ebike)) g._eOn = false;
-    // the guide: targets four times a second, the bearing every step
-    if (this.on('guide') && g.state === 'play') {
+    const st = BurnsSave.get().settings;
+    const show = (st.mainGuide || st.sideGuide) && g.state === 'play' && !g.cine && !g.dialog.open && !p.dead;
+    if (show) {
       g.navTT = (g.navTT || 0) - dt;
-      if (g.navTT <= 0) { g.navTT = 0.25; this.refresh(g); }
-      const T = g.navT0;
-      if (T) { const dx = T.x - p.x, dz = T.z - p.z; T.dist = Math.hypot(dx, dz); T.yaw = Math.atan2(dx, dz); g.navGuide = T; }
-      else g.navGuide = null;
-    } else g.navGuide = null;
+      if (g.navTT <= 0) { g.navTT = .25; this.refresh(g); }
+    } else g.navTT = 0;
+    g.navMain = show && st.mainGuide ? this.bearing(g.navMainTarget, p) : null;
+    g.navQuest = show && st.sideGuide ? this.bearing(g.navSideTarget, p) : null;
+    // Preserve the selected objective for existing world hooks and debug tools.
+    g.navGuide = g.navQuest && g.navTargets[0] === g.navQuest ? g.navQuest : g.navMain || g.navQuest;
   },
   /* ---------- the RUN button ---------- */
   // in the right-hand cluster, never in the left thumb's joystick half: beside BIKE (landscape) or above it (portrait,
@@ -28328,19 +28399,34 @@ const BurnsNav = {
       if (night > 0.3) { const f = this.onBike(v, 0, 0.05, 4.2); R.flat.flat(f[0], f[1], f[2], 2.6, 6.5, v.yaw + Math.PI, S.beam, [0.85, 0.95, 1], 0.28 * night, true); g.pointLight(h[0], h[1] + 0.3, h[2], 9, [0.7, 0.95, 1], 0.9); }
       if (v.rider && Math.abs(v.speed) > 9) for (let i = 1; i < 6; i++) { const q = this.onBike(v, 0, 0.5, -0.5 - i * 0.55); R.bbs.bb(q[0], q[1], q[2], 0.35, 0.35, S.glow, BURNS_NAV.col, (1 - i / 6) * 0.35, true); }
     }
-    const G = g.navGuide; if (!G || g.cine || g.state !== 'play') return;
-    const col = G.col ? burnsRGBf(G.col) : BURNS_NAV.col, pul = 0.78 + 0.22 * Math.sin(t * 5);
+    g.navArrow = g.navQuestArrow = null;
+    if (!g.navGuide || g.cine || g.dialog.open || g.state !== 'play') return;
+    if (g.navMain) this.drawRoute(g, R, g.navMain, null);
+    if (g.navQuest) this.drawRoute(g, R, g.navQuest, g.navMain && g.navMain.arrow);
+    g.navArrow = g.navGuide.arrow;
+    g.navQuestArrow = g.navQuest && g.navQuest.arrow;
+  },
+  drawRoute(g, R, G, other) {
+    const S = BURNS_SPRITES.R, t = g.time, p = g.player, night = R.night || 0;
+    const col = G.side ? BURNS_NAV.col : BURNS_NAV.gold, pul = 0.78 + 0.22 * Math.sin(t * 5);
     if (G.dist > BURNS_NAV.arrive) {
       const veh = p.vehicle, first = g.firstPerson(), ahead = veh ? (veh.kind === 'car' ? 7.5 : 3.8) : first ? 3 : 3.0, len = veh ? (veh.kind === 'car' ? 3.6 : 2.4) : 1.9;
       // where it sits: on the bearing, but kept in front of the camera (a target behind you puts the arrow beside
       // Brady, pointing back at you, instead of under the bottom of the screen) and, when the target is dead ahead,
       // nudged off to the side so his body doesn't hide it. It always points along the true bearing.
       const vy = first ? p.yaw : g.camYaw, rel = BurnsM.wrap(G.yaw - vy), ar = Math.abs(rel);
-      if (ar > 0.5 && ar < 2.6 || !g._navSide) g._navSide = rel < 0 ? -1 : 1;   // which side when it's dead ahead or behind (sticky: no flip-flop)
-      let pr = clamp(rel, -1.6, 1.6), dist = ahead;
-      if (!first && Math.abs(pr) < 0.5) pr = g._navSide * (0.5 - (0.5 - Math.abs(pr)) * 0.2);   // ~1.4 m off his line at 3 m
-      if (!first && ar > 1.6) pr = g._navSide * 1.6;
-      if (!first) dist = ahead * (1 - 0.38 * clamp((ar - 0.6) / 1.4, 0, 1));                    // closer in as it swings round beside him
+      const key = G.side ? '_navQuestSide' : '_navSide';
+      if ((ar > .5 && ar < 2.6) || !g[key]) g[key] = rel < 0 ? -1 : 1;
+      let pr = clamp(rel, -1.6, 1.6);
+      if (first) pr = clamp(rel, -.26, .26);
+      else if (ar < .5) pr = g[key] * (.4 + ar * .2);
+      else if (ar > 1.6) pr = g[key] * 1.6;
+      // Separate the decals when both bearings converge. Only their origins
+      // move, never the direction each arrow actually points.
+      if (other && Math.abs(other.angle - pr) < .8) {
+        pr = (other.angle < 0 ? 1 : -1) * (first ? .30 : .54);
+      }
+      const dist = first ? ahead : ahead * (1 - .38 * clamp((Math.abs(pr) - .6) / 1.4, 0, 1));
       const py = vy + pr, ax = p.x + Math.sin(py) * dist, az = p.z + Math.cos(py) * dist;
       const gy = g.world.surface(ax, az, p.y + 1.2, 0.2, BURNS_SURF).y;
       // a dark edge, the arrow itself (opaque enough for the bright playa by day) and a glow on top (night)
@@ -28348,8 +28434,9 @@ const BurnsNav = {
       R.flat.flat(ax, gy + 0.05, az, len * 0.98, len * 1.16, ay, S.arrow, [0.02, 0.04, 0.08], 0.55, false);
       R.flat.flat(ax, gy + 0.06, az, len * 0.8, len, ay, S.arrow, col, 0.92, false);
       R.flat.flat(ax, gy + 0.07, az, len * 0.8, len, ay, S.arrow, col, 0.45 * pul * (0.3 + night), true);
-      g.navArrow = { x: ax, y: gy, z: az, yaw: G.yaw };
-    } else g.navArrow = null;
+      const A = G.arrow || (G.arrow = {});
+      A.x = ax; A.y = gy; A.z = az; A.yaw = G.yaw; A.angle = pr;
+    } else G.arrow = null;
     // the spot itself: a ring on the ground and a thin beam of light
     if (G.dist < 260) {
       const gy = G.y !== undefined ? G.y : g.world.height(G.x, G.z), rr = 2.6 + Math.sin(t * 3) * 0.4;
@@ -28359,31 +28446,58 @@ const BurnsNav = {
   },
   /* ---------- 2D: the label under the arrow, and a pin on the target when it's on screen ---------- */
   drawHUD(ctx, g, S) {
-    const G = g.navGuide; if (!G || g.cine || g.dialog.open) return;
-    const W = Game.cssW, H = Game.cssH, o = {}, R = g.R, col = G.col || BURNS_NAV.hex;
+    g.navLabel = g.navQuestLabel = null;
+    if (!g.navGuide || g.cine || g.dialog.open) return;
+    const W = Game.cssW, H = Game.cssH;
+    const both = g.navMain && g.navQuest;
+    const y = H - S.b - (H > W ? 15 : 24);
+    const yaw = g.firstPerson() ? g.player.yaw : g.camYaw;
+    if (g.navMain) this.drawLabel(ctx, g, g.navMain, W, H, y - (both ? 27 : 0), yaw);
+    if (g.navQuest) this.drawLabel(ctx, g, g.navQuest, W, H, y, yaw);
+    g.navLabel = g.navGuide.badge;
+    g.navQuestLabel = g.navQuest && g.navQuest.badge;
+  },
+  drawLabel(ctx, g, G, W, H, y, yaw) {
+    const col = G.col, o = G.pin || (G.pin = {});
     const dtxt = G.dist > 999 ? (G.dist / 1000).toFixed(1) + ' km' : Math.round(G.dist) + ' m';
-    // the pin over the target
-    if (G.dist > 12 && R.project(G.x, (G.y || g.world.height(G.x, G.z)) + 2.5, G.z, W, H, o) && o.x > 20 && o.x < W - 20 && o.y > 50 && o.y < H - 40) {
+    const previous = G.side && g.navMain && g.navMain.pin;
+    o.visible = G.dist > 12 && g.R.project(G.x, (G.y ?? g.world.height(G.x, G.z)) + 2.5, G.z, W, H, o)
+      && o.x > 24 && o.x < W - 24 && o.y > 60 && o.y < y - 48
+      && !(previous && previous.visible && Math.abs(o.x-previous.x) < 48 && Math.abs(o.y-previous.y) < 38);
+    if (o.visible) {
       ctx.save(); ctx.translate(o.x, o.y); ctx.fillStyle = col; ctx.strokeStyle = 'rgba(10,6,24,0.85)'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(7, 0); ctx.lineTo(0, 9); ctx.lineTo(-7, 0); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+      ctx.beginPath();
+      if (G.side) ctx.arc(0,0,6,0,TAU);
+      else { ctx.moveTo(0,-9); ctx.lineTo(7,0); ctx.lineTo(0,9); ctx.lineTo(-7,0); ctx.closePath(); }
+      ctx.fill(); ctx.stroke(); ctx.restore();
       BurnsUI.text(ctx, dtxt, o.x, o.y - 17, 11, '#ffffff', { ui: true });
     }
-    // the label under Brady's feet, with a little compass arrow (up = straight ahead on screen)
-    const p = g.player;
-    // The player's feet are below the first-person camera. Anchor the
-    // compass above the home indicator when the body is off screen.
-    if (g.firstPerson() || !R.project(p.x, p.y, p.z, W, H, o)) {
-      o.x = W / 2; o.y = H - S.b - 58;
+    // Keep distances fixed and shorten long instructions before they run
+    // into the thumb controls. Labels distinguish the routes without colour.
+    const b = G.badge || (G.badge = {}), x = W/2, max = Math.min(320, W < 530 ? W-126 : W*.48);
+    if (b.max !== max) {
+      b.max = max;
+      ctx.save(); ctx.font = '600 11px ' + FONT_UI;
+      let label = G.label || 'GO HERE';
+      const width = max - 116;
+      if (ctx.measureText(label).width > width) {
+        while (label.length > 1 && ctx.measureText(label+'…').width > width) label = label.slice(0,-1);
+        label = label.trimEnd() + '…';
+      }
+      b.label = label; b.w = Math.min(max, Math.ceil(ctx.measureText(label).width)+116);
+      ctx.restore();
     }
-    const txt = G.dist > BURNS_NAV.arrive ? `${G.label}  ${dtxt}` : `${G.label}: HERE`;
-    ctx.save(); ctx.font = `600 11px ${FONT_UI}`; const tw = Math.min(W - 24, ctx.measureText(txt).width + 40); ctx.restore();
-    const x = clamp(o.x, tw / 2 + 8, W - tw / 2 - 8), y = clamp(o.y + 30, 60, H - 30);
-    BurnsUI.pill(ctx, x - tw / 2, y - 12, tw, 24, 'rgba(8,20,30,0.66)', rgba(col, 0.8));
-    const rel = BurnsM.wrap(G.yaw - (g.firstPerson() ? p.yaw : g.camYaw)), sa = -rel;
-    ctx.save(); ctx.translate(x - tw / 2 + 14, y); ctx.rotate(sa); ctx.fillStyle = col;
-    ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(6, 5); ctx.lineTo(0, 2); ctx.lineTo(-6, 5); ctx.closePath(); ctx.fill(); ctx.restore();
-    BurnsUI.text(ctx, txt, x + 9, y + 0.5, BurnsUI.fitSize(ctx, txt, 11, tw - 34, true), '#e8fdff', { ui: true, stroke: false });
-    g.navLabel = { x, y, w: tw, rot: sa };
+    b.x = x; b.y = y; b.rot = -BurnsM.wrap(G.yaw - yaw);
+    const left = x-b.w/2;
+    BurnsUI.pill(ctx, left, y-12, b.w, 24, 'rgba(9,8,24,.86)', col);
+    ctx.save(); ctx.translate(left+14,y); ctx.rotate(b.rot); ctx.fillStyle = col; ctx.beginPath();
+    if (G.dist <= BURNS_NAV.arrive) ctx.arc(0,0,4,0,TAU);
+    else { ctx.moveTo(0,-8); ctx.lineTo(6,5); ctx.lineTo(0,2); ctx.lineTo(-6,5); ctx.closePath(); }
+    ctx.fill(); ctx.restore();
+    const opt = { ui:true, stroke:false, align:'left' };
+    BurnsUI.text(ctx, G.side ? 'SIDE' : 'MAIN', left+27, y, 10, col, opt);
+    BurnsUI.text(ctx, b.label, left+62, y, 11, '#ffffff', opt);
+    BurnsUI.text(ctx, G.dist <= BURNS_NAV.arrive ? 'HERE' : dtxt, left+b.w-10, y, 11, col, {ui:true,stroke:false,align:'right'});
   },
   /* ---------- the map page (pause menu) ----------
      def.cityMap = { bounds: {x0, x1, z0, z1}, draw(g, ctx, P, sc, t), labels(g) -> [{x, z, text, col, pri, mark, size, gap}],
@@ -28402,15 +28516,15 @@ const BurnsNav = {
     list.push({ x: Math.max(14, insets.l + 8), y: top, w: 92, h: 38, label: '◀ BACK', fn: () => { g.pauseTab = 'main'; g.buildPause(); } });
     const zoom = { label: g.mapZoom ? 'WHOLE CITY' : 'ZOOM IN', size: 12, fn: () => { g.mapZoom = !g.mapZoom; g.buildPause(); } };
     const travel = { label: 'FAST TRAVEL', size: 12, fn: () => { g.paused = false; g.openTravelMap(); } };
-    const guide = { label: 'GUIDE ARROW: ' + (this.on('guide') ? 'ON' : 'OFF'), size: 11, fn: () => { this.toggle('guide'); g.buildPause(); } };
-    const B = g.openTravelMap && typeof BurnsHubScene !== 'undefined' ? [zoom, guide, travel] : [zoom, guide];
-    if (M.portrait) {
-      const bw = (W - 32 - (B.length - 1) * 8) / B.length, by = H - Math.max(14, insets.b + 8) - 42;
-      B.forEach((b, i) => list.push(Object.assign(b, { x: 16 + i * (bw + 8), y: by, w: bw, h: 42 })));
-    } else {
-      const px = M.x + M.w + 16, pw = Math.min(260, W - px - Math.max(14, insets.r + 8)), by = H - Math.max(12, insets.b + 6) - B.length * 48;
-      B.forEach((b, i) => list.push(Object.assign(b, { x: px + 4, y: by + i * 48, w: pw - 8, h: 40 })));
-    }
+    const arrows = this.arrowButtons(g), hasTravel = g.openTravelMap && typeof BurnsHubScene !== 'undefined';
+    const px = M.portrait ? 16 : M.x + M.w + 20;
+    const pw = M.portrait ? W-32 : Math.min(252, W-px-Math.max(14,insets.r+8));
+    const bottom = H - Math.max(14, insets.b + 8), half = (pw - 10)/2;
+    for (let i=0;i<2;i++) list.push(Object.assign(arrows[i], {
+      x:px+i*(half+10), y:bottom-92, w:half, h:40, size:Math.min(11,half/11)
+    }));
+    list.push(Object.assign(zoom, {x:px, y:bottom-42, w:hasTravel ? half : pw, h:42}));
+    if (hasTravel) list.push(Object.assign(travel, {x:px+half+10, y:bottom-42, w:half, h:42, size:Math.min(12,half/10)}));
     list.focus = 0;
     return list;
   },
@@ -28497,7 +28611,8 @@ const BurnsNav = {
     const line = (txt, col, size, o) => { BurnsUI.text(ctx, txt, px, y, BurnsUI.fitSize(ctx, txt, size, pw, true), col, Object.assign({ ui: true, align: 'left', stroke: false }, o || {})); y += size + 8; };
     line(g.region ? 'YOU: ' + String(g.region).toUpperCase() : 'YOU ARE HERE', '#ffffff', 12);
     if (!T.length) line('Nothing to chase right now. Explore!', 'rgba(255,255,255,0.75)', 11);
-    for (const q of T.slice(0, M.portrait ? 6 : 4)) {
+    const maxRows = Math.max(0, Math.floor((g.pauseUI[1].y - y - 24) / 19));
+    for (const q of T.slice(0, Math.min(M.portrait ? 6 : 4, maxRows))) {
       const d = Math.hypot(q.x - p.x, q.z - p.z), dt = d > 999 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m';
       ctx.fillStyle = q.col || BURNS_NAV.hex; ctx.beginPath(); ctx.arc(px + 5, y, 4.5, 0, TAU); ctx.fill();
       const tx = `${q.label || 'GO HERE'} · ${dt}`;
@@ -29332,7 +29447,7 @@ BurnsWorlds.register({
   onRespawn(g) { if (BurnsOW.bungeeOn && BurnsOW.bungeeOn(g)) BW11Dome.abort(g); },
   drawShadows(g, R) { BurnsOW.drawMan(g, R); },
   drawSprites(g, R) { BurnsOW.drawSprites(g, R); if (BurnsOW.drawGames) BurnsOW.drawGames(g, R); if (BurnsOW.questHook) BurnsOW.questHook('drawSprites', g, R); },
-  drawHUD(ctx, g, W, H, S) { BurnsOW.drawHUD(ctx, g, W, H, S); if (BurnsOW.drawGamesHUD) BurnsOW.drawGamesHUD(ctx, g, W, H, S); if (BurnsOW.questHook) BurnsOW.questHook('drawHUD', ctx, g, W, H, S); }
+  drawHUD(ctx, g, W, H, S) { if (BurnsOW.drawGamesHUD) BurnsOW.drawGamesHUD(ctx, g, W, H, S); if (BurnsOW.questHook) BurnsOW.questHook('drawHUD', ctx, g, W, H, S); }
 });
 
 Object.assign(BurnsOW, {
@@ -29599,22 +29714,7 @@ Object.assign(BurnsOW, {
       for (let i = 0; i < 7; i++) { const a = t * 3 + i * 0.9, rr = 0.6 + i * 0.45; R.bbs.bb(D.x + Math.sin(a) * rr, 1 + i * 2.2, D.z + Math.cos(a) * rr, 3 + i * 0.8, 3 + i * 0.6, SP.puff, [0.86, 0.74, 0.62], 0.16 * k, false); }
     }
   },
-  // HUD: an arrow toward the next story place, with its name and distance
-  drawHUD(ctx, g, W, H, S) {
-    const nx = this.nextPlace(); if (!nx || g.cine || g.dialog.open) return;
-    const p = g.player, dx = nx.x - p.x, dz = nx.z - p.z, d = Math.hypot(dx, dz); if (d < 12) return;
-    const o = {}, onScreen = g.R && g.R.project(nx.x, (nx.y || 0) + 4, nx.z, W, H, o) && o.x > 40 && o.x < W - 40 && o.y > 60 && o.y < H - 60;
-    let x, y, rot;
-    if (onScreen) { x = o.x; y = o.y - 22; rot = Math.PI; }
-    else {
-      const rel = Math.atan2(dx, dz) - g.camYaw, sa = -Math.atan2(Math.sin(rel), Math.cos(rel));   // on screen: 0 = up, clockwise
-      x = W / 2 + Math.sin(sa) * (W / 2 - 70); y = H / 2 - Math.cos(sa) * (H / 2 - 90); rot = sa;
-    }
-    ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
-    ctx.fillStyle = 'rgba(255,216,74,0.92)'; ctx.strokeStyle = 'rgba(30,14,40,0.8)'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(8, 6); ctx.lineTo(0, 2); ctx.lineTo(-8, 6); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
-    BurnsUI.text(ctx, `${nx.name}  ${d > 999 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m'}`, x, y + 18, 11, '#ffd84a', { ui: true });
-  }
+
 });
 
 /* ---------------- the art cars' routes (Super Art Kart's cars: src/41_burns_artcars.js) ----------------
@@ -30022,7 +30122,7 @@ if (typeof window !== 'undefined') window.BRADY_BURNS = Object.assign(window.BRA
 /* ---- 42_burns_ow_nav.js ---- */
 /* ============================================================
    BRADY GOES TO BURNING MAN — Black Rock City (world 500), part 3: getting around the city
-   - def.guide: what the guide arrow points at in the city (the tracked quest's spot, else the next story place)
+   - def.guide: what the guide arrow points at in the city (the tracked quest's spot alongside the next story place)
    - def.cityMap: the pause menu's MAP page (the whole city from above, labelled; FAST TRAVEL is a button on it)
    - the e-bike: earned after World 8 (Hell Station) with the 'Juice Box' side quest (BURNS_OW_EBIKE below)
    (the engine side is 41_burns_nav.js; guide §10.1 and §19.7)
@@ -30158,10 +30258,6 @@ const BURNS_OW_EBIKE = { after: 8, giverPlace: 8, charger: '3:00 Plaza', charger
     // the Man's glyph in the middle of the map: no labels on top of him
     keep(g, P, sc) { const c = P(0, 0), s = clamp(sc * 0.55, 0.08, 0.3); return [[c[0] - 44 * s, c[1] + 4 - 186 * s, c[0] + 44 * s, c[1] + 5]]; }
   };
-
-  // with the guide arrow on, the guide stands in for the city's own yellow story arrow (one arrow on screen)
-  const hud0 = BurnsOW.drawHUD;
-  BurnsOW.drawHUD = function (ctx, g, W, H, S) { if (BurnsNav.on('guide')) return; return hud0.call(this, ctx, g, W, H, S); };
 
   // Volta (Hell Station's door) and the solar charger at the 3:00 plaza
   if (typeof BurnsOW.addQuests === 'function') BurnsOW.addQuests({
@@ -37786,12 +37882,18 @@ BW17.QUEST = {
 };
 
 BW17.SIDE = [
-  { id: 's_buttid', side: true, token: true, name: 'Butt ID', short: 'Pose for your playa ID (POSE on the rug)', type: 'custom', giver: 'snaps', start: 'manual', requires: ['arrive'],
+  { id: 's_buttid', side: true, guide: () => BW17.L.studio.stool, token: true, name: 'Butt ID', short: 'Pose for your playa ID (POSE on the rug)', type: 'custom', giver: 'snaps', start: 'manual', requires: ['arrive'],
     desc: 'A first-timer needs a playa ID. The portrait studio does them while you wait. From behind.', hint: 'Dust & Glamour Portrait Studio, Esplanade west', reward: [{ glow: 15 }, { text: 'A framed copy for your tipi' }],
     onComplete(g) { BW17.giveDecor(g, 'idframe'); } },
-  { id: 's_burn', side: true, token: true, name: 'The Cathedral Burns', short: 'Sit at the burn perimeter', type: 'custom', giver: 'sparky', start: 'manual', requires: ['neighbors'],
+  { id: 's_burn', side: true, guide: () => BW17.L.perimeter, token: true, name: 'The Cathedral Burns', short: 'Sit at the burn perimeter', type: 'custom', giver: 'sparky', start: 'manual', requires: ['neighbors'],
     desc: 'Friday night the Stick Cathedral burns. Sit at the perimeter with everybody and watch.', hint: 'Friday night. The Stick Cathedral, out past Esplanade (east).', lockedDesc: 'Meet the neighbours first.', reward: [{ glow: 30 }] },
-  { id: 's_rootdrive', side: true, name: 'The Root Drive', short: 'Grab the USB, catch and board the coliseum car', type: 'custom', giver: 'moss', start: 'manual', requires: ['arrive'],
+  { id: 's_rootdrive', side: true,
+    guide(g) {
+      const dome = BW17.L.commonDome;
+      if (!g.pack?.has('w17usb')) return { x:dome[0]+.3, z:dome[1]+1.1, label:'GET THE USB' };
+      const car = BW17.state.rs?.artCar?.car;
+      return car ? { x:car.x, z:car.z, label:'BOARD THE CAR' } : null;
+    }, name: 'The Root Drive', short: 'Grab the USB, catch and board the coliseum car', type: 'custom', giver: 'moss', start: 'manual', requires: ['arrive'],
     desc: 'DJ Rhizome left her USB stick in the common dome and the coliseum car is touring. Grab it, catch the car, hop aboard.', hint: 'The USB is in the common dome; the car laps the whole camp', reward: [{ glow: 30 }, { pack: { w17booch: 1 } }, { text: 'A lap on the coliseum' }],
     onUpdate(g, m) { BW17.rootDriveStep(g, m); } }
 ];
@@ -37990,6 +38092,62 @@ BW17C.MISSIONS = [
     desc: 'Bart at the Totally Not a Trading Post doesn\'t barter. He "gifts simultaneously". Make one trade.', hint: 'Totally Not a Trading Post, 2:50 on the Esplanade',
     reward: [{ glow: 15 }, { text: 'A deep sense of moral ambiguity' }], onEvent(g, m, name) { if (name === 'trade') BW17C.after(g, 0.4, g2 => g2.missions.complete('w17c_trade')); } })
 ];
+
+// The board marker locates the giver. Once accepted, use the interaction
+// positions built for this visit and the current stage of the actual quest.
+BW17C.route = function (g, m) {
+  if (!BW17C.ok(g)) return null;
+  const L = BW17C.L, S = BW17C.state, has = item => g.pack && g.pack.has(item);
+  const at = (q, label) => q && { x:q[0], z:q[1], label };
+  const person = (id, label) => BurnsNav.pt(g, 'w17c_' + id, label);
+  const stops = [];
+  switch (m.id) {
+    case 'w17c_sunrise': return at(L.heartFloor, 'HEART CAR');
+    case 'w17c_tea': return at(L.tea.cushion, 'TEA CUSHION');
+    case 'w17c_foam': return at(L.foam, 'FOAM PARTY');
+    case 'w17c_skate': return S.skates ? at(L.rink.rings[m.n], 'RING ' + (m.n+1)) : at(L.rink.rental, 'LACE UP');
+    case 'w17c_phone': return has('w17phone') ? at(L.tea.jail, 'PHONE JAIL') : at(L.content.behind, 'BEHIND THE STAGE');
+    case 'w17c_ice': return has('w17ice') ? person('biscuit', 'DELIVER TO BISCUIT') : person('ivy', 'GET ICE');
+    case 'w17c_radio':
+      if (has('w17gerald')) return person('kev', 'RETURN TO KEV');
+      if (m.data.sighted) return at(L.ice.window, 'FIND GERALD');
+      return person('deepdust', 'DUST FM');
+    case 'w17c_duck':
+      if (m.n >= 3) return at(L.duck, 'FIX THE DUCK');
+      if (!m.data.belt) stops.push(person('wendy', 'FAN BELT'));
+      if (!m.data.battery) stops.push(person('deepdust', 'BATTERY'));
+      if (!m.data.filter) stops.push(person('glimmer', 'AIR FILTER'));
+      break;
+    case 'w17c_food':
+      for (const [food, to] of [['bacon','granny'], ['cheese','biscuit'], ['pancake','nebula']]) {
+        if (has('w17'+food)) stops.push(person(to, 'DELIVER TO ' + to.toUpperCase()));
+        else if (!m.data['got_w17'+food]) stops.push(person(food, 'GET ' + food.toUpperCase()));
+      }
+      break;
+    case 'w17c_darkwads':
+      for (let i=0;i<BW17C.DARKWADS.length;i++) {
+        const a = g.actor('w17c_dw'+i);
+        if (a && !a.data.lit) stops.push(person('dw'+i, 'LIGHT UP'));
+      }
+      break;
+    case 'w17c_trade': return person('bart', 'TRADE WITH BART');
+    case 'w17c_hugs': {
+      // Use the same valid recipients as hugStep. Avoid sorting the whole crowd.
+      let best = Infinity, target = null;
+      function consider(a) {
+        const d = (a.x-g.player.x)**2 + (a.z-g.player.z)**2;
+        if (d < best) { target = a; best = d; }
+      }
+      for (const a of g.actors) if (BW17C.canHug(a)) consider(a);
+      const crowd = g.world.crowd;
+      if (crowd) for (const a of crowd.list) if (!a.hidden && !S.hugged.has(a)) consider(a);
+      return target && m.n < 8 ? {x:target.x,z:target.z,label:'HUG ' + (m.n+1) + '/8'} : null;
+    }
+    default: return undefined;
+  }
+  return BurnsNav.near(g, stops.filter(Boolean));
+};
+for (const job of BW17C.MISSIONS) job.guide = BW17C.route;
 
 /* ---------------- little helpers ---------------- */
 BW17C.D = (g, x, z) => Math.hypot(g.player.x - x, g.player.z - z);
@@ -38285,6 +38443,7 @@ BW17C.phoneStep = function (g, m) {
   }
 };
 // HUG QUOTA: bump into burners (bigger reach on a LOVE BOMB); people in the crowds count too, each one once
+BW17C.canHug = a => !(a.hidden || a.removed || !a.friendly || a.boss || a.defeated && !a.def.ambient || a.def.talk || a.def.trades || a.data.bw17hug || (a.def.id && !a.def.ambient));
 BW17C.hugStep = function (g, m, dt) {
   const S = BW17C.state, p = g.player, love = p.power === 'molly' && p.powerT > 0, R = love ? 2.4 : 1.25;
   if (m.n >= 8) { if (m.used) g.missions.complete('w17c_hugs'); return; }
@@ -38296,7 +38455,7 @@ BW17C.hugStep = function (g, m, dt) {
     g.missions.progress('w17c_hugs');
   };
   for (const a of g.actors) {
-    if (a.hidden || a.removed || !a.friendly || a.boss || a.defeated && !a.def.ambient || a.def.talk || a.def.trades || a.data.bw17hug || (a.def.id && !a.def.ambient)) continue;
+    if (!BW17C.canHug(a)) continue;
     if (Math.abs(a.x - p.x) > R || Math.abs(a.z - p.z) > R || Math.hypot(a.x - p.x, a.z - p.z) > R || Math.abs(a.y - p.y) > 1.5) continue;
     a.data.bw17hug = true; hug(a.x, a.y, a.z, a); return;
   }
@@ -46677,6 +46836,14 @@ BurnsWorlds.register({
     { id: 'gs101', side: true, name: 'Ground Score 101', short: 'Stash, trade and use a ground score', type: 'custom', count: 3, progressLabel: 'Ground Score 101', start: 'manual', requires: ['contest'], reward: { glow: 20 },
       desc: 'Bam Bam\'s crash course: pick up a baggie (it goes in your BACKPACK), trade one with Uncle Barter, then use one when you need it.',
       hint: 'Baggies on the ground after the pill; Uncle Barter, mid-playa',
+      guide(g, m) {
+        if (!m.data.stash) {
+          const scores = g.pickups.items.filter(p => p.score && !p.taken && !p.hidden && !p.spare);
+          const q = BurnsNav.near(g, scores)[0];
+          return q ? { x:q.x, z:q.z, label:'GROUND SCORE' } : null;
+        }
+        return m.data.trade ? null : BurnsNav.pt(g, 'barter', 'UNCLE BARTER');
+      },
       onEvent(g, m, name, d) {
         const st = m.data;
         if (name === 'pack' && BurnsPack.isScore(d) && !st.stash) { st.stash = 1; g.banner('STASHED!', 'Ground scores go in your BACKPACK. Open it with the bag button (or G).', { col: '#ff9ad8' }); g.missions.progress('gs101'); }
