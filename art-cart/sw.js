@@ -1,9 +1,9 @@
 // service worker: makes the game load instantly and work offline
-const CACHE = 'app-kart-3df7c5a1c7';
+const CACHE = 'app-kart-7d1b7db206';
 const SHELL = ["./","./index.html","./manifest.webmanifest","./icon-180.png","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./models/bass_valentine_lo.glb.gz","./models/bass_valentine.glb.gz","./models/calamari_inferno_lo.glb.gz","./models/calamari_inferno.glb.gz","./models/dune_chomper_lo.glb.gz","./models/dune_chomper.glb.gz","./models/dusty_doubloon_lo.glb.gz","./models/dusty_doubloon.glb.gz","./models/frosted_fury_lo.glb.gz","./models/frosted_fury.glb.gz","./models/glitterfin_lo.glb.gz","./models/glitterfin.glb.gz","./models/jelly_jolt_lo.glb.gz","./models/jelly_jolt.glb.gz","./models/pyramid_scheme_lo.glb.gz","./models/pyramid_scheme.glb.gz","./models/quackzilla_lo.glb.gz","./models/quackzilla.glb.gz","./models/sir_scorchalot_lo.glb.gz","./models/sir_scorchalot.glb.gz","./models/turbo_escargot_lo.glb.gz","./models/turbo_escargot.glb.gz","./models/whale_of_a_time_lo.glb.gz","./models/whale_of_a_time.glb.gz","./models/index.json","./music/afterglow.mp3","./music/black-rock.mp3","./music/heat-mirage.mp3","./music/low-sun.mp3","./music/ochre.mp3","./music/pressure.mp3","./music/static-bloom.mp3","./music/warm-current.mp3"];
 self.addEventListener('install', e => {
   const files = SHELL.map(url =>
-    url === './' || url === './index.html' || url === './models/index.json'
+    url === './' || url === './index.html' || url === './models/index.json' || url.startsWith('./icon-')
       ? new Request(new URL(url, self.location.href), { cache: 'reload' }) : url);
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(files)).then(() => self.skipWaiting()));
 });

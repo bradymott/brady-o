@@ -18,7 +18,7 @@
 <script>
 // offline support: cache the game after the first visit (needs https, skipped elsewhere)
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js?v=d09e3465f5').catch(() => {}); });
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js?v=94ce23353d').catch(() => {}); });
 }
 </script>
 <style>
@@ -16717,6 +16717,254 @@ function cartRollItem(rank, n, rng, arenaId, carId, drvId, poolCar, player) {
   return 'glow';
 }
 
+/* ---- 43_cart_b_man.js ---- */
+// The 2014 Man from Brady Goes to Burning Man, bm-graphics-pass fd75738.
+// Port of the two BurnsManModel skeletons and lantern (40_burns_e_props).
+// Keep Kart's mesh cache and burn timing separate from adventure encounters.
+const CartManModel = {
+  body() { return BurnsManModel.body(); },
+  rest(P) {
+    P.r[BURNS_BONES.UARM_L*3+2] = 0.37;
+    P.r[BURNS_BONES.UARM_R*3+2] = -0.37;
+  },
+  // Front elevation in 200 units from shoulder to rafter tips. The cheek
+  // corners are nearly half the spread of the eaves. Only the front and
+  // back have a grille; the two flanks are uninterrupted diffuser cloth.
+  lantern(m, height, far = false) {
+    const timber = {uv:BURNS_ATLAS.pattern('wood'), uvFaces:'all'};
+    const rail = (a,b,w,d,c) => { m.color(c,0); m.beam(...a,...b,w,d,timber); };
+    const cheek=35, eave=72, chinY=30, cheekY=59, eaveY=168, peakY=191, depth=43;
+    const widthAt = y => y < cheekY ? cheek*(y-chinY)/(cheekY-chinY)
+      : y < eaveY ? lerp(cheek,eave,(y-cheekY)/(eaveY-cheekY)) : eave*(peakY-y)/(peakY-eaveY);
+    const inside = [0,106,0];
+    function screen(p, front = false) {
+      m.color('#fff7e8',0.62);
+      if (front && !far) {
+        // Shade the cloth along the frame, without a new material or texture.
+        const inset = p.map(([x,y,z])=>[x*.86,lerp(y,111,.14),z]);
+        m.grid(p.length,2,true,(i,j,q)=>{
+          q.p = j ? inset[i] : p[i]; q.n = [0,0,1];
+          if (!j) q.col = [200,175,145];
+        });
+        m.poly(inset);
+      } else m.poly(p,null,inside);
+      if (!far) m.poly(p.slice().reverse());
+    }
+    m.push(); m.setBone(BURNS_BONES.HEAD); m.shine(0);
+    m.tf(0,0,0,0,0,0,height/200);
+    rail([0,-12,0],[0,86,0],15,16,'#b68452');
+    rail([0,chinY,-depth],[0,chinY,depth],9,9,'#a66e3d');
+    if (!far) {
+      rail([-cheek,cheekY,0],[cheek,cheekY,0],6,8,'#af7843');
+      rail([0,cheekY,4-depth],[0,cheekY,depth-4],6,8,'#b5834d');
+      rail([-eave,eaveY,-depth],[eave,eaveY,depth],4,5,'#d4a168');
+      rail([eave,eaveY,-depth],[-eave,eaveY,depth],4,5,'#c59559');
+    }
+    for (let f=0;f<2;f++) {
+      m.push(); m.rotY(f*Math.PI);
+      const p=(x,y,d=0)=>[x,y,depth+d];
+      screen([p(0,chinY),p(cheek,cheekY),p(eave,eaveY),p(0,peakY),p(-eave,eaveY),p(-cheek,cheekY)],true);
+      screen([p(cheek,cheekY),[cheek,cheekY,-depth],[eave,eaveY,-depth],p(eave,eaveY)]);
+      screen([p(0,chinY),[0,chinY,-depth],[cheek,cheekY,-depth],p(cheek,cheekY)]);
+      // Projecting timber ends cross at both the ridge and the neck.
+      for (const s of [-1,1]) {
+        rail(p(s*cheek,cheekY),p(s*78,186),5,6,'#cb975e');
+        rail(p(s*cheek,cheekY),p(-s*19,14),6,6,'#d5a56b');
+        rail(p(s*eave,eaveY),p(-s*20,197.4),4.4,5,'#ca9259');
+        if (!far) {
+          m.color('#624333',0);
+          m.box(s*cheek,cheekY+2,depth,7,8,7);
+          m.box(s*eave,eaveY,depth,6,6,7);
+        }
+      }
+      rail([cheek,cheekY,-depth],p(cheek,cheekY),5,5,'#a77343');
+      rail([eave,eaveY,-depth],p(eave,eaveY),4,5,'#be8753');
+      // Flush battens stay parallel, ending against the perimeter timbers.
+      // Thin strips instead of boxes keep them cheap in the shadow pass.
+      m.color('#a7784f',0);
+      for (let y=49;y<180;y+=(far ? 32 : 10.67)) {
+        const x=widthAt(y), w=far?1.8:0.80;
+        m.poly([p(-x,y-w,1),p(x,y-w,1),p(x,y+w,1),p(-x,y+w,1)]);
+      }
+      m.color('#ac7441',0);
+      const count=far?0:2;
+      for (let i=-count;i<=count;i++) {
+        const x=i*24, u=Math.abs(x), w=far?1.5:0.72;
+        const lo=u<cheek ? lerp(chinY,cheekY,u/cheek) : lerp(cheekY,eaveY,(u-cheek)/(eave-cheek));
+        const hi=lerp(peakY,eaveY,u/eave);
+        m.poly([p(x-w,lo,1.6),p(x+w,lo,1.6),p(x+w,hi,1.6),p(x-w,hi,1.6)]);
+      }
+      m.pop();
+    }
+    m.pop();
+  },
+  // Measured from the supplied 2014 elevation. 496 drawing units from foot
+  // to crown, hip at 280, shoulder at 406. Keep the fight's joint locations.
+  landmark(combat = false, far = false) {
+    const key = combat ? 'arena' : far ? 'distant' : 'full';
+    if (this[key]) return this[key];
+    const B = BURNS_BONES, body = this.body(), off = body.off;
+    if (!combat) {
+      off[B.HIPS] = [0,7.35,0]; off[B.CHEST] = [0,0,0]; off[B.HEAD] = [0,3.32,0];
+      for (const side of [-1,1]) {
+        const arm = side > 0 ? B.UARM_L : B.UARM_R, leg = side > 0 ? B.THIGH_L : B.THIGH_R;
+        off[arm] = [side*1.38,3.29,0]; off[arm+1] = [0,-2.38,0];
+        off[leg] = [side*0.61,0,0]; off[leg+1] = [side*1.05,-3.55,0]; off[leg+2] = [side*1.03,-3.5,0];
+      }
+    }
+    const m = new BurnsMesh(16384), wood = BURNS_ATLAS.pattern('wood');
+    const oak = ['#eab97c','#f5d59b','#e7bd87','#f7d59f','#dbad74','#ffe1a7','#efcc8f'];
+    function beam(a,b,w,d,c,e=0) {
+      m.color(c,e); m.beam(...a,...b,w,d,{uv:e ? undefined : wood,uvFaces:'all'});
+    }
+    // Bend separate boards around an elliptical section. A recessed dark
+    // lining supplies depth in the joints and keeps distant seams stable.
+    function staves(rows, count, zScale, chest=false) {
+      if (far) count = chest ? 20 : 12;
+      for (let i=0;i<count;i++) {
+        const a = i*TAU/count;
+        if (chest && Math.cos(a)>0 && Math.abs(Math.sin(a))<0.17) {
+          if(!far) beam([Math.sin(a)*1.23,0,0.84],[Math.sin(a)*1.12,0.56,0.77],0.125,0.045,'#eab97c');
+          continue;
+        }
+        // A little lantern spill on the boards, without reserving an
+        // additional light on mobile or changing other characters' shaders.
+        m.color(oak[(i*3)%7],0.085);
+        m.grid(2,rows.length,false,(u,j,q)=>{
+          const [x,y,r] = rows[j], t = a + (u-0.5)*TAU/count*(far?1:0.86);
+          const s=Math.sin(t), c=Math.cos(t);
+          q.p=[x+s*r,y,c*r*zScale]; q.n=[s,0,c/zScale];
+          q.uv=[u?wood.u1:wood.u0,lerp(wood.v0,wood.v1,j/(rows.length-1))];
+        });
+      }
+      m.color('#67402b',0);
+      m.grid(far?10:24,rows.length,true,(i,j,q)=>{
+        const [x,y,r]=rows[j], t=i*TAU/(far?10:24), s=Math.sin(t), c=Math.cos(t);
+        q.p=[x+s*r*0.96,y,c*r*zScale*0.96]; q.n=[s,0,c];
+      });
+    }
+    const h = combat ? 3.95 : 3.32;
+    m.setBone(B.CHEST);
+    const waist = [1.23,1.13,1.08,1.09,1.17,1.41];
+    staves(waist.map((r,i)=>[0,h*i/5,r]),48,0.69,true);
+    for(const y of [0,h]) beam([-1.72,y,0],[1.72,y,0],0.09,0.18,'#ac703f');
+    m.color('#844d27',0);
+    m.lathe([[0,-0.035],[1.23,-0.035],[1.23,0.012]],{seg:32,sz:0.69});
+    // Five recessed, peaked windows, each with a sill and a projecting hood.
+    for (let j=0;j<5;j++) {
+      const y=h*(0.24+0.16*j), z=0.69*lerp(waist[j+1],waist[Math.min(5,j+2)],0.1);
+      m.color('#351c17'); m.box(0,y,z,0.375,0.36,0.065);
+      beam([-0.22,y-0.18,z+0.046],[0.22,y-0.18,z+0.046],0.046,0.17,'#dfa869');
+      for (const s of [-1,1]) {
+        beam([0,y+0.24,z+0.04],[s*0.23,y+0.13,z+0.04],0.048,0.19,'#f2c788');
+        beam([s*0.19,y+0.14,z+0.04],[s*0.19,y-0.16,z+0.04],0.035,0.085,'#ad7541');
+      }
+      m.color('#ffffff',0.74); m.box(0,y-0.11,z+0.04,0.26,0.035,0.02);
+    }
+    for (const s of [-1,1]) {
+      const arm=s>0?B.UARM_L:B.UARM_R, leg=s>0?B.THIGH_L:B.THIGH_R;
+      m.setBone(leg);
+      const knee=off[leg+1], foot=off[leg+2];
+      staves([[knee[0],knee[1],0.455],[knee[0]*0.48,knee[1]*0.48,0.555],[0,combat?0.61:0.02,0.61]],32,0.94);
+      // Exposed ends of the hollow staves meet at a wooden bearing when
+      // the combat rig bends. The standing monument needs no extra joints.
+      if (combat) {
+        m.color('#bf8146', 0.07);
+        m.sphere(knee[0], knee[1], 0, 0.442, 12, 8, {uv:wood});
+      }
+      m.setBone(leg+1);
+      staves([[foot[0],foot[1],0.28],[foot[0]*0.46,foot[1]*0.46,0.36],[0,0,0.455]],32,0.94);
+      m.setBone(leg+2); beam([0,0.16,0],[s*0.08,-0.28,0],0.21,0.25,'#90613d');
+      m.setBone(arm);
+      const elbow=off[arm+1][1], tip=combat?-3:-2.34;
+      beam([0,0.95,0],[0,-0.76,0],0.16,0.21,'#986030');
+      m.color('#61412d'); m.box(0,0.9,0,0.225,0.16,0.24);
+      staves([[0,elbow,0.334],[0,-1.25,0.315],[0,-0.5,0.247]],22,1);
+      if (combat) {
+        m.color('#bf8146', 0.07);
+        m.sphere(0, elbow, 0, 0.322, 10, 6, {uv:wood});
+      }
+      m.setBone(arm+1);
+      staves([[0,tip+0.22,0.19],[0,tip*0.54,0.26],[0,0,0.334]],22,1);
+      beam([0,tip+0.4,0],[0,tip,0],0.17,0.16,'#a57449');
+    }
+    this.lantern(m,combat ? 2.85 : 2.33,far);
+    const geo=m.geo();
+    geo.rainbow={bone:B.CHEST,at:[0,h*0.56,0.8],detail:true};
+    return this[key]={geo,nb:BURNS_NB,body,headY:11.9,height:13,man:true,combat};
+  },
+
+  // Use the finale's lifting motion with the existing race clock. The
+  // standing figure pivots at the shoulders and keeps both feet on deck.
+  raise(P, t, k) {
+    const B = BURNS_BONES, f = easeInOut(clamp(k.lift, 0, 1));
+    const a = lerp(0.37, 2.6, f);
+    P.r[B.UARM_L*3] = P.r[B.UARM_R*3] = -0.1*f;
+    P.r[B.UARM_L*3+2] = a; P.r[B.UARM_R*3+2] = -a;
+    P.r[B.FARM_L*3+2] = 0.25*f; P.r[B.FARM_R*3+2] = -0.25*f;
+    P.r[B.HEAD*3] = -0.2*f;
+  },
+  pose(s, dt) {
+    const M = s.man, ch = M.ch;
+    // The arena supplies its own attack, recoil and defeat animations.
+    if (s.plg) {
+      // Keep the lift in sync with the fire even if a frame is missed.
+      ch.k.lift = clamp(s.plg.igniteT / 2.4, 0, 1);
+    } else if (!s.isBattle) {
+      const raise = s.player.lap >= s.laps;
+      ch.k.lift = clamp((ch.k.lift || 0) + (raise ? dt : -dt)/2.4, 0, 1);
+    }
+    ch.update(dt);
+    ch.compute();
+  },
+  draw(s, R) {
+    const {model, ch, burn} = s.man, geo = model.geo;
+    // Anchor the fire to the animated chest, crown and raised hands. Only
+    // ignite timber for the finale or defeat, leaving the boss target clear.
+    if (burn > 0 && (s.plg || s.boss?.dead)) {
+      const B = BURNS_BONES, p = this.point || (this.point = [0,0,0]);
+      const standing = !model.combat, hand = standing ? -2.34 : -3;
+      const top = Math.max(ch.bonePoint(B.HEAD,0,standing ? 2.33 : 2.85,0,p)[1],
+        ch.bonePoint(B.FARM_L,0,hand,0,p)[1],ch.bonePoint(B.FARM_R,0,hand,0,p)[1]);
+      const y = lerp(ch.y - 0.6*ch.scale, top + 1.2*ch.scale, burn);
+      const fire = this.fire || (this.fire = {});
+      fire.front = (y - ch.bonePoint(B.CHEST, ...geo.rainbow.at, p)[1])/ch.scale;
+      fire.t = performance.now();
+      fire.k = burn;
+      geo.rainBurn = fire;
+    }
+    R.skin(geo, ch.bones, ch.nb, null, 3, 0.3);
+    geo.rainBurn = null;
+  }
+};
+
+/* ---- 43_cart_b_man_art.js ---- */
+// Festival elevation shared with the adventure (40_burns_k_art, fd75738).
+// 1000 units from the tips of the crossed rafters to the ground. Path data
+// stays independent of the DOM so the icon builder can use the same drawing.
+const CART_MAN_ART = (() => {
+  const face = 'M0 11 L67 33 33 132 0 159 -33 132 -67 33Z';
+  const frame = 'M-85 27L19 5 M85 27L-19 5 M-73 16L-33 132 17 173 M73 16L33 132 -17 173';
+  const torso = 'M-114 188 Q-74 282 -93 431 L93 431 Q74 282 114 188Z';
+  const limbs = [
+    'M-88 422 Q-150 686 -219 987 L-176 998 Q-81 739 0 452 Q81 739 176 998 L219 987 Q150 686 88 422Z',
+    'M-139 229 Q-198 351 -238 501 L-209 512 Q-145 380 -99 243Z',
+    'M139 229 Q198 351 238 501 L209 512 Q145 380 99 243Z'
+  ].join(' ');
+  const joints = 'M0 147V189 M-138 190H138 M-124 425H124 M-93 127L-127 247 M93 127L127 247 M-222 493L-230 523 M222 493L230 523';
+  const ports = Array.from({length:5},(_,i)=>'M-15 '+(219+i*41)+' l15 -9 15 9 v25 h-30Z').join(' ');
+  const grid = [];
+  for (let i=0;i<13;i++) grid.push('M-68 '+(25+i*10)+'h136');
+  for (let i=-2;i<=2;i++) grid.push('M'+(i*22)+' 8v155');
+  const boards = [];
+  for (let j=-9;j<=9;j++) boards.push('M'+j*12+' 188 Q'+j*8+' 285 '+j*10+' 435');
+  for (const s of [-1,1]) {
+    for (let j=-6;j<=6;j++) boards.push('M'+s*(46+j*7)+' 431 Q'+s*(118+j*6)+' 716 '+s*(197+j*3.5)+' 1000');
+    for (let j=-3;j<=3;j++) boards.push('M'+s*(118+j*6)+' 231 L'+s*(224+j*4)+' 506');
+  }
+  return {face,frame,torso,limbs,joints,ports,grid:grid.join(' '),boards:boards.join(' ')};
+})();
+
 /* ---- 43_cart_b_models.js ---- */
 /* ============================================================
    ART CART — 3D models: the art cars (rigid multi-bone rigs built with
@@ -17071,7 +17319,7 @@ const CartDrivers = {
   // the engine's rounded character model for a driver id (+ the scale it rides at)
   model(id, original=false, kit) {
     const d = cartDriver(id);
-    if (d.type === 'man') return { model: BurnsManModel.build(), scale: 0.165, man: true };
+    if (d.type === 'man') return { model: typeof CartManModel === 'undefined' ? BurnsManModel.build() : CartManModel.landmark(true), scale: 0.165, man: true };
     if (typeof CartDriverArt !== 'undefined') return CartDriverArt.model(d.id, original, kit);
     const spec = d.type === 'brady' ? BurnsRig.bradySpec('none') : d.type === 'chinka' ? BurnsRig.chinkaSpec() : BurnsRig.npcSpec(d.type, 3, { prop: null });
     return { model: BurnsRig.model(spec), scale: 1 };
@@ -20131,7 +20379,13 @@ class CartRaceScene {
       ch.x = h.x; ch.z = h.z; ch.y = this.terrain.height(h.x, h.z); ch.yaw = h.yaw; ch.play(h.anim, h.anim === 'dance' ? { style: i % 6 } : h.anim === 'firespin' ? { tool: 'poi' } : {}, true); ch.animT = i * 0.7;
       return { ch, model, h, fire: h.type === 'firespinner' };
     });
-    if (E.man) { const model = BurnsManModel.build(), ch = new BurnsChar(model); ch.x = E.man.x; ch.z = E.man.z; ch.y = E.man.y || 5.4; ch.yaw = 0; ch.scale = E.man.scale || 1; ch.play('idle', {}, true); this.man = { ch, model, burn: 0 }; }
+    if (E.man) {
+      const model = CartManModel.landmark(this.isBattle), ch = new BurnsChar(model);
+      ch.x = E.man.x; ch.z = E.man.z; ch.y = E.man.y ?? 5.4;
+      ch.scale = E.man.scale || 1;
+      if (!this.isBattle) ch.poseFn = CartManModel.raise;
+      this.man = { model, ch, burn: 0 };
+    }
     // objective setup
     this.obj = { t: 0, time: this.isBattle ? CART_OBJECTIVES[this.objective].time : 0, zone: 0, zoneT: 25, capture: 0, flag: null, ended: false };
     if (this.objective === 'flag') { const s = E.flagSpots[0]; this.obj.flag = { x: s.x, z: s.z, y: this.terrain.height(s.x, s.z), holder: null, t: 0, cool: 0 }; }
@@ -22493,7 +22747,7 @@ Object.assign(CartRaceScene.prototype, {
       CartCrowd.animate(G, t, G.excite, CartRadio.beat(this)); G.pose(null);
     }
     for (const h of this.heroes) { h.ch.update(fdt); h.ch.compute(); }
-    if (this.man) { const M = this.man; M.ch.play(this.isRace && this.player && this.player.lap >= this.laps ? 'cheer' : 'idle'); M.ch.update(fdt); M.ch.compute(); }
+    if (this.man) CartManModel.pose(this, fdt);
   },
 
   /* ---------- draw ---------- */
@@ -22561,10 +22815,7 @@ Object.assign(CartRaceScene.prototype, {
   carModel(k) { return k._hi || !k.Mlo ? k.M : k.Mlo; },
   renderScene(R, env) {
     const W = this.W, cam = this.cam, P = R.planes, Q = BurnsGL.Q, A = BURNS_ATLAS.T;
-    // In the luminous trench, use kart contact shadows on phones, even at Super HD.
-    // A full moon shadow pass here can redraw a quarter million triangles.
-    const contactOnly = this.eld && CartDisplay.mobile;
-    const wantShadow = !!(!contactOnly && Q && Q.shadows && env.keyDir[1] > 0.06);
+    const wantShadow = !!(Q && Q.shadows && env.keyDir[1] > 0.06);
     if (!wantShadow) R.shadowOn = false;
     const vis = this._vis || (this._vis = []); vis.length = 0;
     const field=this.replaying?this.cast:this.karts;
@@ -22630,7 +22881,7 @@ Object.assign(CartRaceScene.prototype, {
     CartPool.props(this, R);
     cartItemsRender(this, R);   // rubber ducks, bombs, sky missiles (43_cart_da_items.js)
     if (this.ofx && this.ofx.render) this.ofx.render(this, R); if (this.rules.render) this.rules.render(this, R);   // royale repair kits, an arena's moving pieces
-    if (this.man) R.skin(this.man.model.geo, this.man.ch.bones, this.man.ch.nb, null, 3, 0.3);
+    if (this.man) CartManModel.draw(this, R);
     if(this.replaying){
       for(const k of field) if(k._in) R.flat.flat(k.x,this.terrain.height(k.x,k.z)+0.04,k.z,3,5,k.yaw,BURNS_SPRITES.R.shadow,[0,0,0],0.57,false);
     } else this.pushSprites(R, env);
@@ -30010,11 +30261,12 @@ CART_RACE_RULES.plunger = {
   // the camera turns to the Man while the fuse runs and he burns
   camera(s, fdt) {
     const P = s.plg; if (!P || !P.winner || !s.man) return null;
-    const M = s.man.ch, sc = M.scale || 1, k = s.player, c = CART_PLG_T.cam;
-    let dx = k.x - M.x, dz = k.z - M.z; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
-    // landscape (a short view): closer and aimed higher so the burning Man fills the screen's height as in portrait
-    // the camera sits above the cars (so none parks in front of the lens) and eases back as the fireworks fill the sky
-    const wide = Game.cssW > Game.cssH, u = P.igniteT > 0 ? Math.min(1, P.igniteT / 6) : 0, a = Math.atan2(dx, dz) + (P.igniteT > 0 ? P.igniteT * 0.08 : 0), d = (wide ? 19 : 27) * Math.max(0.8, sc) * (1 + u * 0.3);
+    const M = s.man.ch, sc = M.scale || 1, c = CART_PLG_T.cam;
+    // Start the victory shot just off the front of the lantern. A camera
+    // following the last plunger could be looking at the back or side.
+    const wide = Game.cssW > Game.cssH, u = clamp(P.igniteT / 6, 0, 1);
+    const a = -0.25 + (P.igniteT < 0 ? (P.fuseT-CART_PLG.fuse) : P.igniteT) * 0.08;
+    const d = (wide ? 20 : 27) * Math.max(0.8, sc) * (1 + u * 0.3);
     c.tx = M.x; c.ty = M.y + (wide ? 6 : 5) * sc + (P.igniteT > 0 ? 2 + u * 3 : 0); c.tz = M.z;
     c.px = M.x + Math.sin(a) * d; c.py = M.y + (wide ? 2.6 : 3.4) * sc + u * 3; c.pz = M.z + Math.cos(a) * d; c.fov = wide ? 1.05 + u * 0.15 : 1.1 + u * 0.1;
     void fdt; return c;
@@ -30077,6 +30329,8 @@ CART_RACE_RULES.plunger = {
   hud(s, ctx, W, H, top, left) {
     const P = s.plg; if (!P) return;
     const k = s.player, portrait = H > W, t = s.time;
+    // Once the fuse reaches the Man, clear the race instruments.
+    if (P.igniteT >= 0) return this.burnCard(s, ctx, W, H, portrait, top);
     // the panel: title + your three plungers
     const pw = 190, px = left - 4, py = top - 2;
     ctx.save(); ctx.fillStyle = 'rgba(10,4,20,0.6)'; burnsRR(ctx, px, py, pw, 74, 12); ctx.fill(); ctx.strokeStyle = 'rgba(255,216,74,0.35)'; ctx.lineWidth = 1.2; ctx.stroke(); ctx.restore();
@@ -30101,16 +30355,20 @@ CART_RACE_RULES.plunger = {
     else if (!P.alive && !P.winner && s.state === 'race') BurnsUI.text(ctx, 'NEXT PLUNGER COMING…', W / 2, portrait ? H * 0.3 : H * 0.24, 12, 'rgba(255,216,74,0.85)', CART_TXT_U);
     // the minimap, with the plunger and the Man on it
     s.drawMinimap(ctx); this.mapDots(s, ctx, W, H, portrait, t);
-    if (P.igniteT >= 0) this.burnCard(s, ctx, W, H, portrait, t);
   },
-  // THE MAN BURNS!: a big title on a dark band (readable over the fire), popping in with the ignition
-  burnCard(s, ctx, W, H, portrait, t) {
-    const P = s.plg, u = P.igniteT, a = clamp(u * 3, 0, 1) * clamp((11 - u) * 0.8, 0, 1); if (a <= 0) return;
-    const k = P.winner, mine = !!(k && k.player), y = portrait ? H * 0.24 : H * 0.3, pop = 1 + Math.max(0, 0.35 - u) * 1.6, fs = Math.min(portrait ? 40 : 46, W * 0.1) * pop;
+  // Keep the crown clear in landscape, including shorter phone screens.
+  burnCard(s, ctx, W, H, portrait, top) {
+    const P = s.plg, u = P.igniteT, a = clamp(u*3, 0, 1) * clamp(4.5-u, 0, 1);
+    if (a <= 0) return;
+    const k = P.winner, mine = !!(k && k.player);
+    const scale = Math.min(1, W/470, portrait ? 1 : H/545);
+    const y = portrait ? H*0.17 : top + 36*scale;
+    const fs = 40 * (1 + Math.max(0, 0.3-u)*0.6);
     ctx.save(); ctx.globalAlpha = a;
+    ctx.translate(W/2, y); ctx.scale(scale, scale); ctx.translate(-W/2, -y);
     const g = ctx.createLinearGradient(0, y - 60, 0, y + 60); g.addColorStop(0, 'rgba(20,4,0,0)'); g.addColorStop(0.3, 'rgba(20,4,0,0.72)'); g.addColorStop(0.7, 'rgba(20,4,0,0.72)'); g.addColorStop(1, 'rgba(20,4,0,0)');
-    ctx.fillStyle = g; ctx.fillRect(0, y - 60, W, 120);
-    ctx.fillStyle = 'rgba(255,200,80,0.8)'; ctx.fillRect(0, y - 38, W, 1.5); ctx.fillRect(0, y + 40, W, 1.5);
+    ctx.fillStyle = g; ctx.fillRect(-W, y - 60, W*3, 120);
+    ctx.fillStyle = 'rgba(255,200,80,0.8)'; ctx.fillRect(-W, y - 38, W*3, 1.5); ctx.fillRect(-W, y + 40, W*3, 1.5);
     BurnsUI.text(ctx, 'THE MAN BURNS!', W / 2, y - 6, fs, '#fff4c8', { glow: '#ff3a00' });
     BurnsUI.text(ctx, mine ? 'YOU LIT HIM!' : k ? k.car.name + ' LIT HIM' : '', W / 2, y + 26, 15, mine ? '#ffd84a' : '#ffb08a', { ui: true });
     ctx.restore();
@@ -30140,7 +30398,10 @@ CART_RACE_RULES.plunger = {
     const T = s.TR; if (!T || !s._mmK) return;
     const S = portrait ? 92 : 104, x0 = portrait ? Math.max(14, insets.l + 6) : W - Math.max(14, insets.r + 6) - S - 46, y0 = portrait ? Math.max(10, insets.t + 6) + 130 : Math.max(10, insets.t + 6);
     const b = T.bounds, sc = s._mmK / 2, cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2, P = s.plg;
-    if (s.man) { const mx = x0 + S / 2 + (s.man.ch.x - cx) * -sc, my = y0 + S / 2 + (s.man.ch.z - cz) * -sc; ctx.fillStyle = '#ff8a2a'; ctx.beginPath(); ctx.moveTo(mx, my - 6); ctx.lineTo(mx + 4, my + 4); ctx.lineTo(mx - 4, my + 4); ctx.closePath(); ctx.fill(); }
+    if (s.man) {
+      const mx = x0 + S/2 - (s.man.ch.x-cx)*sc, my = y0 + S/2 - (s.man.ch.z-cz)*sc;
+      cartManIcon(ctx, mx, my, 8, t, false);
+    }
     if (P.alive) { const px = x0 + S / 2 + (P.x - cx) * -sc, py = y0 + S / 2 + (P.z - cz) * -sc, r = 4 + 2 * Math.sin(t * 6); ctx.fillStyle = '#ffd84a'; ctx.strokeStyle = '#3a1a00'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(px, py, r, 0, TAU); ctx.fill(); ctx.stroke(); }
   }
 };
@@ -30191,15 +30452,48 @@ function cartCheckIcon(ctx, x, y, s, col) {
   ctx.strokeStyle = '#0a2a12'; ctx.lineWidth = Math.max(2, s * 0.28); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   ctx.beginPath(); ctx.moveTo(-s * 0.45, 0); ctx.lineTo(-s * 0.1, s * 0.38); ctx.lineTo(s * 0.5, -s * 0.38); ctx.stroke(); ctx.restore();
 }
-// the Man: a neon stick figure, arms up; burning, he flickers orange with flames licking up
+// Reuse the same front elevation at menu and install sizes. Preserve the
+// lantern silhouette when the entire badge is only a few dozen pixels tall.
+let cartManPaths;
 function cartManIcon(ctx, x, y, s, t, burn) {
-  ctx.save(); ctx.translate(x, y); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  const col = burn ? '#ffb040' : '#38f2ff';
-  ctx.shadowColor = col; ctx.shadowBlur = s * 0.4; ctx.strokeStyle = col; ctx.lineWidth = Math.max(2, s * 0.09);
-  ctx.beginPath(); ctx.moveTo(-s * 0.28, s * 0.95); ctx.lineTo(0, s * 0.25); ctx.lineTo(s * 0.28, s * 0.95);
-  ctx.moveTo(0, s * 0.25); ctx.lineTo(0, -s * 0.45); ctx.moveTo(-s * 0.5, -s * 0.8); ctx.lineTo(0, -s * 0.35); ctx.lineTo(s * 0.5, -s * 0.8); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(-s * 0.16, -s * 0.5); ctx.lineTo(0, -s * 0.78); ctx.lineTo(s * 0.16, -s * 0.5); ctx.closePath(); ctx.stroke();
-  if (burn) for (let i = 0; i < 7; i++) { const fx = (i - 3) * s * 0.16, h = s * (0.35 + 0.25 * Math.abs(Math.sin(t * 7 + i * 1.7))); ctx.fillStyle = i % 2 ? 'rgba(255,200,60,0.8)' : 'rgba(255,90,30,0.75)'; ctx.beginPath(); ctx.moveTo(fx - s * 0.1, s); ctx.quadraticCurveTo(fx, s - h * 2, fx + s * 0.1, s); ctx.fill(); }
+  if (s <= 0) return;
+  if (!cartManPaths) {
+    cartManPaths = {};
+    for (const key of Object.keys(CART_MAN_ART)) cartManPaths[key] = new Path2D(CART_MAN_ART[key]);
+    cartManPaths.body = new Path2D(CART_MAN_ART.limbs + ' ' + CART_MAN_ART.torso);
+  }
+  const p = cartManPaths, small = s < 24;
+  ctx.save(); ctx.translate(x, y); ctx.scale(s/500, s/500); ctx.translate(0, -500);
+  ctx.lineJoin = 'round';
+  if (burn) {
+    // Frame the legs with embers, leaving the window column unobstructed.
+    for (let i = -3; i <= 3; i++) {
+      const h = 240 + 160 * Math.sin(t*4 + i*2.7);
+      ctx.fillStyle = i%2 ? '#ff722a' : '#ffb535';
+      ctx.beginPath(); ctx.moveTo(i*93-62, 976);
+      ctx.quadraticCurveTo(i*93-42, 910, i*103, 930-h);
+      ctx.lineTo(i*93+62, 976); ctx.closePath(); ctx.fill();
+    }
+  }
+  ctx.strokeStyle = burn ? '#ff802b' : '#77eaff';
+  ctx.lineWidth = small ? 56 : 36;
+  ctx.stroke(p.body);
+  ctx.lineWidth = small ? 25 : 18; ctx.strokeStyle = '#ffb450'; ctx.stroke(p.joints);
+  const cedar = ctx.createLinearGradient(-150,0,150,0);
+  cedar.addColorStop(0,'#ea783b'); cedar.addColorStop(.4,'#ffe594'); cedar.addColorStop(1,'#ff9242');
+  ctx.fillStyle = cedar; ctx.strokeStyle = '#471634'; ctx.lineWidth = small ? 14 : 9;
+  ctx.stroke(p.limbs); ctx.fill(p.limbs); ctx.stroke(p.torso); ctx.fill(p.torso);
+  if (!small) {
+    ctx.save(); ctx.clip(p.body); ctx.lineWidth = 4;
+    ctx.strokeStyle = '#80331b88'; ctx.stroke(p.boards); ctx.restore();
+  }
+  ctx.fillStyle = '#4d1c2c'; ctx.fill(p.ports);
+  ctx.strokeStyle = '#fff5bf'; ctx.lineWidth = small ? 24 : 14;
+  ctx.fillStyle = '#fff6cb'; ctx.stroke(p.face); ctx.fill(p.face);
+  ctx.strokeStyle = '#a7511c'; ctx.lineWidth = small ? 12 : 7; ctx.stroke(p.frame);
+  if (s >= 32) {
+    ctx.clip(p.face); ctx.lineWidth = 3; ctx.strokeStyle = '#a35426ac'; ctx.stroke(p.grid);
+  }
   ctx.restore();
 }
 
@@ -30299,11 +30593,15 @@ Object.assign(KartMenuScene.prototype, {
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); ctx.restore();
     }
   },
-  // the Man behind the podium (game won): the shared neon Man, cheering (skinned pass)
+  // the Man behind the podium (game won): the festival figure with its arms raised
   celebSkin(R) {
-    if (this.state !== 'complete' || typeof BurnsManModel === 'undefined') return;
+    if (this.state !== 'complete') return;
     let M = CART_CELEB.man;
-    if (!M) { const model = BurnsManModel.build(), ch = new BurnsChar(model); ch.play('cheer', {}, true); M = CART_CELEB.man = { model, ch }; }
+    if (!M) {
+      const model = CartManModel.landmark(), ch = new BurnsChar(model);
+      ch.poseFn = CartManModel.raise; ch.k.lift = 1;
+      M = CART_CELEB.man = { model, ch };
+    }
     // portrait: straight behind the car, above it; landscape (a short view): off to the side of the car, under the title
     const ch = M.ch, P = this.portrait, D = P ? 58 : 60, az = 0.38, side = P ? 0 : -0.42;
     ch.x = -Math.sin(az + side) * D; ch.z = -Math.cos(az + side) * D; ch.y = 0; ch.yaw = az + side; ch.scale = P ? 0.62 : 0.42;
@@ -34181,7 +34479,7 @@ CART_ARENA_ICONS.stormcell = (ctx, s, t, col) => {
    The playa under the Man at night: fire cauldrons ring his plinth, lattice towers and crate stacks give cover,
    fire pits and ember vents burn, fireworks go up beyond the fence.
    PHASE 1: a normal Battle Royale that the player must WIN outright (be the last car running).
-   PHASE 2: the Man comes alive (he is drawn by the shared BurnsManModel; we only pose, light and burn him here).
+   PHASE 2: the Man comes alive (he is drawn by the festival figure on the fighting rig; we only pose, light and burn him here).
      He has a health bar and three telegraphed attacks, and after each one he OVERHEATS: he kneels and his heart
      glows white — the WEAK POINT (double damage):
        · STOMP: he lifts a leg (1.3 s, a red ring at his feet), stomps, a shockwave rolls out: HOP over it, or be far
@@ -34282,8 +34580,8 @@ function cartManPose(B) {
     S(P, Bn.CHEST, 0.02 + sway * 0.02); S(P, Bn.HEAD, 0, Math.sin(tt * 0.4) * 0.3);
     S(P, Bn.UARM_L, 0.05, 0, 0.25); S(P, Bn.UARM_R, 0.05, 0, -0.25); S(P, Bn.FARM_L, -0.15); S(P, Bn.FARM_R, -0.15);
     S(P, Bn.THIGH_L, 0); S(P, Bn.THIGH_R, 0); S(P, Bn.SHIN_L, 0); S(P, Bn.SHIN_R, 0);
-    if (st === 'sleep') { S(P, Bn.UARM_L, 0, 0, 0.12); S(P, Bn.UARM_R, 0, 0, -0.12); S(P, Bn.HEAD, 0.05, 0); return; }
-    if (st === 'wake') { const k = BurnsM.smoothstep(0, 1, u); S(P, Bn.UARM_L, -2.7 * k, 0, 0.4 * k + 0.1); S(P, Bn.UARM_R, -2.7 * k, 0, -0.4 * k - 0.1); S(P, Bn.FARM_L, -0.3 * k); S(P, Bn.FARM_R, -0.3 * k); S(P, Bn.HEAD, -0.35 * k + Math.sin(tt * 9) * 0.08 * k, Math.sin(tt * 3) * 0.3); S(P, Bn.CHEST, -0.15 * k); P.y = Math.sin(u * Math.PI) * 0.15; return; }
+    if (st === 'sleep') { CartManModel.rest(P); S(P, Bn.HEAD, 0.05, 0); return; }
+    if (st === 'wake') { const k = BurnsM.smoothstep(0, 1, u); S(P, Bn.UARM_L, -2.7 * k, 0, 0.13 * k + 0.37); S(P, Bn.UARM_R, -2.7 * k, 0, -0.13 * k - 0.37); S(P, Bn.FARM_L, -0.3 * k); S(P, Bn.FARM_R, -0.3 * k); S(P, Bn.HEAD, -0.35 * k + Math.sin(tt * 9) * 0.08 * k, Math.sin(tt * 3) * 0.3); S(P, Bn.CHEST, -0.15 * k); P.y = Math.sin(u * Math.PI) * 0.15; return; }
     if (st === 'idle') { S(P, Bn.UARM_L, -0.4, 0, 0.6); S(P, Bn.UARM_R, -0.4, 0, -0.6); S(P, Bn.FARM_L, -0.9); S(P, Bn.FARM_R, -0.9); S(P, Bn.CHEST, 0.12 + sway * 0.04); S(P, Bn.HEAD, 0.1); P.y = -0.05 + sway * 0.03; S(P, Bn.THIGH_L, -0.15); S(P, Bn.SHIN_L, 0.3); S(P, Bn.THIGH_R, -0.15); S(P, Bn.SHIN_R, 0.3); return; }
     if (st === 'stomp') {
       // wind up (lift the right leg high, lean back, arms out), then slam it down
@@ -34296,9 +34594,15 @@ function cartManPose(B) {
     if (st === 'rest') {
       // overheated: down on one knee, heart forward, head hanging
       const k = BurnsM.smoothstep(0, 1, Math.min(1, B.t * 3)), out = B.t > B.dur - 0.4 ? (B.dur - B.t) / 0.4 : 1, w = k * Math.max(0, out);
-      S(P, Bn.THIGH_L, -1.45 * w); S(P, Bn.SHIN_L, 1.5 * w); S(P, Bn.THIGH_R, 0.25 * w); S(P, Bn.SHIN_R, 1.9 * w); S(P, Bn.FOOT_R, -0.9 * w);
+      // Keep the forward shin upright and the back knee on the platform
+      // at full crouch. Solve both bends at the same hip height as he dips.
+      const hip = 5.55 - 2.34*w, front = Math.acos(clamp((hip-2.6-0.1)/2.85,-1,1));
+      const back = 0.25*w, ankle = 0.1 + 0.34*w;
+      const shin = Math.acos(clamp((hip-2.85*Math.cos(back)-ankle)/2.6,-1,1));
+      S(P, Bn.THIGH_L, -front); S(P, Bn.SHIN_L, front);
+      S(P, Bn.THIGH_R, back); S(P, Bn.SHIN_R, shin-back); S(P, Bn.FOOT_R, -0.9*w);
       S(P, Bn.CHEST, 0.45 * w + Math.sin(tt * 7) * 0.03); S(P, Bn.HEAD, 0.5 * w); S(P, Bn.UARM_L, -0.35 * w, 0, 0.3); S(P, Bn.UARM_R, -0.35 * w, 0, -0.3); S(P, Bn.FARM_L, -0.6 * w); S(P, Bn.FARM_R, -0.6 * w);
-      P.y = -1.5 * w; return;
+      P.y = hip - 5.55; return;
     }
     if (st === 'dying') {
       // he burns, staggers, and topples over backwards
@@ -34496,7 +34800,6 @@ CART_ARENA_RULES.man = {
   render(s, R) { /* the Man himself is drawn by the scene */ },
   draw(s, R, Sp, t) {
     const B = s.boss, C = CART_MAN, M = s.man; if (!B) return;
-    const sc = C.scale;
     // phase 1: the pits and vents
     if (!s.roy || s.roy.phase !== 2) {
       for (const [a, r] of C.pits) { const x = Math.sin(a) * r, z = Math.cos(a) * r; R.flat.flat(x, 0.08, z, 10, 10, t * 0.3, Sp.glow, C.fire, 0.55 + 0.15 * Math.sin(t * 7 + a), true); if (Math.random() < 0.7) s.fx.fire(x + (Math.random() - 0.5) * 7, 0.1, z + (Math.random() - 0.5) * 7, 1.6); }
@@ -34505,10 +34808,17 @@ CART_ARENA_RULES.man = {
     // embers drifting up from the Man and the cauldrons (ambient)
     if (Math.random() < 0.6) s.fx.add((Math.random() - 0.5) * 30, 2 + Math.random() * 4, (Math.random() - 0.5) * 30, (Math.random() - 0.5) * 1.5, 2 + Math.random() * 2, (Math.random() - 0.5) * 1.5, 3, 0.25, 0.05, C.ember, 1, 'spark', 1);
     if (!B.active || !M) return;
-    const hy = C.y + (B.st === 'rest' ? 8.4 - 1.5 : 8.4) * sc, weak = B.st === 'rest';
-    // the heart: white-hot and ringed when it's the weak point
-    R.bbs.bb(B.hx, hy, B.hz, weak ? 11 : 6, weak ? 11 : 6, Sp.glow, weak ? C.white : C.red, weak ? 0.9 : 0.5 + (B.flash > 0 ? 0.4 : 0), true);
-    if (weak) { R.bbs.bb(B.hx, hy, B.hz, 9 + Math.sin(t * 12) * 1.2, 9 + Math.sin(t * 12) * 1.2, Sp.ring, C.white, 0.8, true); R.bbs.bb(B.hx, hy + 6, B.hz, 2.2, 2.2, Sp.arrow, C.gold, 0.6 + 0.4 * Math.sin(t * 10), true, Math.PI); }
+    // Keep the target on the moving window column through the kneel.
+    // Damage still uses the original arena hit radius.
+    const anchor = M.model.geo.rainbow, weak = B.st === 'rest';
+    const p = M.ch.bonePoint(anchor.bone, ...anchor.at, B.windowPt || (B.windowPt = [0, 0, 0]));
+    const size = weak ? 11 : 6;
+    R.bbs.bb(p[0], p[1], p[2], size, size, Sp.glow, weak ? C.white : C.red, weak || B.flash > 0 ? 0.9 : 0.5, true);
+    if (weak) {
+      const d = 9 + Math.sin(t * 12) * 1.2;
+      R.bbs.bb(p[0], p[1], p[2], d, d, Sp.ring, C.white, 0.8, true);
+      R.bbs.bb(p[0], p[1] + 6, p[2], 2.2, 2.2, Sp.arrow, C.gold, 0.6 + 0.4 * Math.sin(t * 10), true, Math.PI);
+    }
     if (B.st === 'stomp' && !B.hit) { const a = 0.5 + 0.5 * Math.sin(t * 18); R.flat.flat(0, C.y + 0.05, 0, 2 * (C.plinth + 4), 2 * (C.plinth + 4), t, Sp.warn, C.red, 0.4 + 0.5 * a * B.u, true); R.flat.flat(0, 0.1, 0, 104, 104, 0, Sp.ring, C.red, 0.25 * a, true); }
     for (const w of B.waves) if (w.live) { const a = 1 - w.r / 52; R.flat.flat(0, 0.25, 0, w.r * 2, w.r * 2, 0, Sp.ring, C.fire, 0.95 * a + 0.05, true); R.flat.flat(0, 0.3, 0, w.r * 2 - 1.4, w.r * 2 - 1.4, 0, Sp.ring, C.gold, 0.6 * a, true); for (let i = 0; i < 5; i++) { const b = Math.random() * TAU; s.fx.fire(Math.sin(b) * w.r, 0.1, Math.cos(b) * w.r, 1.4); } }
     const W = B.sweep;
@@ -34620,15 +34930,7 @@ CART_ARENAS.push({
   col: '#ff8a3a', tod: 'night', blurb: 'Win the Battle Royale under the Man. Then he wakes up.'
 });
 CART_ROYALE_ARENAS.man = 'man';
-CART_ARENA_ICONS.man = (ctx, s, t, col) => {
-  // the Man's silhouette with a flame behind
-  ctx.save(); const f = 0.85 + 0.15 * Math.sin(t * 8);
-  ctx.fillStyle = rgba('#ff6a1a', 0.5); ctx.beginPath(); ctx.ellipse(0, s * 0.1, s * 0.55 * f, s * 0.8 * f, 0, 0, TAU); ctx.fill();
-  ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(-s * 0.25, s * 0.75); ctx.lineTo(0, s * 0.1); ctx.lineTo(s * 0.25, s * 0.75); ctx.moveTo(0, s * 0.1); ctx.lineTo(0, -s * 0.35); ctx.moveTo(-s * 0.45, -s * 0.65); ctx.lineTo(0, -s * 0.3); ctx.lineTo(s * 0.45, -s * 0.65); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(0, -s * 0.75); ctx.lineTo(-s * 0.12, -s * 0.5); ctx.lineTo(0, -s * 0.4); ctx.lineTo(s * 0.12, -s * 0.5); ctx.closePath(); ctx.stroke();
-  ctx.restore();
-};
+CART_ARENA_ICONS.man = (ctx, s, t) => cartManIcon(ctx, 0, 0, s, t, true);
 
 /* ---- 43_cart_i_royale_tidepool.js ---- */
 /* ============================================================
@@ -38127,9 +38429,6 @@ CART_TRACK_RULES.electricdeep = {
     L.snow = Array.from({length: 70}, (_, i) => ({
       x: eldH(i*1.31)*70, y: eldH(i*4.13)*24, z: eldH(i*2.77)*70, vx: (eldH(i*5.9)-0.5)*1.2
     }));
-    // Keep the animated crowd on its lighter mesh on phones. Switching
-    // spectator detail at the first gate coincides with the densest pack.
-    if (CartDisplay.mobile) E.crowdNear = 0;
     CartPool.prepare(s);
     CartKit.state(s);
   },
@@ -38323,19 +38622,13 @@ function eldDraw(s, L, R, S, t) {
       for (const e of a.el) { const y = 1.4 + ((t * 6 + a.i) % 1) * 5.5; R.bbs.bb(e.tx, y, e.tz, 1.4, 1.4, S.spark, C.ice, 0.9, true); }
     } else if (a.st === 'zap') {
       const al = 1 - a.u * 0.5;
-      // Keep the warning and all three bolts. Use one wash behind the white
-      // core instead of stacking broad translucent layers across the road.
-      const dx = e1.x - e0.x, dz = e1.z - e0.z, len = Math.hypot(dx, dz) || 1;
-      const cx = (e0.x + e1.x) / 2, cz = (e0.z + e1.z) / 2;
-      R.bbs.streak(cx, 1.4, cz, dx/len, 0, dz/len, len*1.08, 3.6, S.glow, C.cyan, al);
-      R.bbs.streak(cx, 1.35, cz, dx/len, 0, dz/len, len, 1, S.streak, C.white, al);
-      for (let i = 0; i <= 6; i++) {
-        const u = i/6, fl = 0.75 + 0.25 * eldH(Math.floor(t*24) + i*3 + a.i);
-        R.bbs.bb(lerp(e0.x, e1.x, u), 1.5, lerp(e0.z, e1.z, u), 4.6*fl, 3.8*fl, S.glow, i%2 ? C.cyan : C.ice, 0.85*al, true);
-      }
+      // a thick, bright arc: a wide soft glow under the whole span, a fat white-hot main bolt, two thinner strands
+      { const dx = e1.x - e0.x, dz = e1.z - e0.z, l = Math.hypot(dx, dz) || 1; R.bbs.streak((e0.x + e1.x) / 2, 1.4, (e0.z + e1.z) / 2, dx / l, 0, dz / l, l * 1.08, 4.2, S.glow, C.cyan, 0.75 * al); R.bbs.streak((e0.x + e1.x) / 2, 1.4, (e0.z + e1.z) / 2, dx / l, 0, dz / l, l * 1.04, 1.8, S.glow, C.white, 0.6 * al); R.bbs.streak((e0.x + e1.x) / 2, 1.35, (e0.z + e1.z) / 2, dx / l, 0, dz / l, l, 1.0, S.streak, C.white, al);
+        for (let i = 0; i <= 8; i++) { const u = i / 8, fl = 0.75 + 0.25 * eldH(Math.floor(t * 24) + i * 3 + a.i); R.bbs.bb(lerp(e0.x, e1.x, u), 1.5, lerp(e0.z, e1.z, u), 5.2 * fl, 4.4 * fl, S.glow, i % 2 ? C.cyan : C.ice, 0.7 * al, true); } }
       for (let k = 0; k < 3; k++) eldBolt(R, S, e0.x, 1.3, e0.z, e1.x, 1.3, e1.z, 9, 1.6, k ? 0.5 : 1.05, k === 2 ? C.violet : C.cyan, al, a.i * 7 + k * 13, t);
       eldBolt(R, S, e0.tx, 9.2, e0.tz, e0.x, 1.4, e0.z, 4, 0.9, 0.18, C.cyan, al, a.i + 40, t); eldBolt(R, S, e1.tx, 9.2, e1.tz, e1.x, 1.4, e1.z, 4, 0.9, 0.18, C.cyan, al, a.i + 50, t);
       R.flat.flat(a.x, 0.1, a.z, a.hw * 2 + 6, 9, a.yaw, S.glow, C.ice, 0.8 * al, true);
+      R.bbs.bb(a.x, 1.6, a.z, 12, 6, S.glow, C.cyan, 0.55 * al, true);
     }
   }
   for (const j of L.jellies) {
