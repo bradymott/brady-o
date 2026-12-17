@@ -18,7 +18,7 @@
 <script>
 // offline support: cache the game after the first visit (needs https, skipped elsewhere)
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js?v=eaf6ac6fde').catch(() => {}); });
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js?v=d09e3465f5').catch(() => {}); });
 }
 </script>
 <style>
@@ -22205,7 +22205,7 @@ function cartItemsRender(s, R) {
     let live = 0;
     for (const o of G.objs) { if (o.live && o.visible) live++; else o.visible = false; }
     if (!live) continue;
-    G.pose(null); R.skin(G.geo, G.bones, G.objs.length, null, 0, 0.5);
+    G.pose(null); CartPool.draw(G, R, R.planes);
   }
 }
 // sprites: every live effect, the ducks' shadows, lightning, and the look of a car under an item's spell
@@ -22297,6 +22297,72 @@ const CART_HUD = { pad: 12 };
 const CART_HEAD_COL = [1, 0.9, 0.74];   // headlight pools
 const CART_DARK_TINT = [0.03, 0.02, 0.07, 0.86];   // a car that went dark (LIGHTS OUT)
 const CART_ZONE_COL = [1, 0.84, 0.25], CART_CAPTURE_COL = [0.4, 1, 0.5];   // objective light walls
+
+// A single active object used to submit the entire pool. Keep the shared mesh
+// and bone palette, but draw adjacent visible runs of indices together. Only
+// courses that opt in at load time pay for bounds or extra draw calls.
+const CartPool = {
+  prepare(s) {
+    for (const G of [...s.props.groups, ...s.ix.groups]) {
+      const v = new Float32Array(G.geo.data), idx = G.geo.idx;
+      G.cartParts = [];
+      for (const o of G.objs) {
+        // The reef horizon is one rigid bone around the entire course.
+        // Break large meshes at triangle boundaries, without copying vertices.
+        const step = o.i1 - o.i0 > 8192 * 3 ? 768 * 3 : o.i1 - o.i0;
+        for (let start = o.i0; start < o.i1; start += step) {
+          const end = Math.min(start + step, o.i1);
+          let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+          for (let i = start; i < end; i++) {
+            const j = idx[i] * 6; // BurnsMesh stores XYZ at the start of each 24-byte vertex
+            x0 = Math.min(x0, v[j]); x1 = Math.max(x1, v[j]);
+            y0 = Math.min(y0, v[j+1]); y1 = Math.max(y1, v[j+1]);
+            z0 = Math.min(z0, v[j+2]); z1 = Math.max(z1, v[j+2]);
+          }
+          G.cartParts.push({ o, start, end, x: (x0+x1)/2, y: (y0+y1)/2, z: (z0+z1)/2,
+            radius: Math.hypot(x1-x0, y1-y0, z1-z0)/2 });
+        }
+      }
+      G.cartRuns = G.cartParts.map(() => [0, 0]);
+    }
+    s.poolShadowPlanes = new Float32Array(24);
+  },
+  props(s, R) {
+    const shadow = R.pass === 'shadow';
+    if (s.poolShadowPlanes) {
+      if (shadow) BurnsM.planes(s.poolShadowPlanes, R.LVP);
+      else {
+        // skinRanges shares the current material. Reset driver face, wear
+        // and paint once for the plain props and items that follow.
+        const gl = BurnsGL.gl, u = BurnsGL.progs.skin.u;
+        gl.uniform2f(u.uKartWear, 0, 0);
+        gl.uniform4f(u.uTint, 0, 0, 0, 0);
+        gl.uniform3f(u.uFace, R.faceV0, R.faceV1, 0);
+        gl.uniform1f(u.uRim, 0.3);
+        if (u.uRain) gl.uniform4f(u.uRain, 0, 0, 0, 0);
+      }
+    }
+    for (const G of s.props.groups) this.draw(G, R, shadow ? s.poolShadowPlanes : R.planes);
+  },
+  draw(G, R, planes) {
+    if (!G.cartParts) return R.skin(G.geo, G.bones, G.objs.length, null, 0, 0.5);
+    const b = G.bones, runs = G.cartRuns;
+    let n = 0;
+    for (const p of G.cartParts) {
+      if (!p.o.visible) continue;
+      const i = p.o.idx * 12, x = p.x, y = p.y, z = p.z;
+      if (!BurnsM.sphereVisible(planes,
+        b[i]*x + b[i+1]*y + b[i+2]*z + b[i+3],
+        b[i+4]*x + b[i+5]*y + b[i+6]*z + b[i+7],
+        b[i+8]*x + b[i+9]*y + b[i+10]*z + b[i+11],
+        p.radius * Math.abs(p.o.scale) + 0.1)) continue;
+      if (n && runs[n-1][1] === p.start) runs[n-1][1] = p.end;
+      else { runs[n][0] = p.start; runs[n][1] = p.end; n++; }
+    }
+    R.skinRanges(G.geo, b, G.objs.length, runs, n);
+  }
+};
+
 Object.assign(CartRaceScene.prototype, {
   /* ---------- touch layout (the engine's Input, our own buttons) ---------- */
   layoutControls() {
@@ -22495,7 +22561,11 @@ Object.assign(CartRaceScene.prototype, {
   carModel(k) { return k._hi || !k.Mlo ? k.M : k.Mlo; },
   renderScene(R, env) {
     const W = this.W, cam = this.cam, P = R.planes, Q = BurnsGL.Q, A = BURNS_ATLAS.T;
-    const wantShadow = !!(Q && Q.shadows && env.keyDir[1] > 0.06);
+    // In the luminous trench, use kart contact shadows on phones, even at Super HD.
+    // A full moon shadow pass here can redraw a quarter million triangles.
+    const contactOnly = this.eld && CartDisplay.mobile;
+    const wantShadow = !!(!contactOnly && Q && Q.shadows && env.keyDir[1] > 0.06);
+    if (!wantShadow) R.shadowOn = false;
     const vis = this._vis || (this._vis = []); vis.length = 0;
     const field=this.replaying?this.cast:this.karts;
     for (const k of field) { const d2 = (k.x - cam.x) * (k.x - cam.x) + (k.z - cam.z) * (k.z - cam.z); k._d2 = d2; k._in = !k.hidden && BurnsM.sphereVisible(P, k.x, k.y + 1.8, k.z, 4.5); if (k._in || (!k.hidden && wantShadow && d2 < 60 * 60)) vis.push(k); }   // hidden: a royale car that poofed away
@@ -22511,18 +22581,18 @@ Object.assign(CartRaceScene.prototype, {
     const inst = W.inst, statD = env.fogD > 0.011 ? 160 : hd ? 345 : 290;
     if (inst) inst.update(R, statD, wantShadow ? ((Q && Q.shadowDist) || 60) + 12 : 0);
     // ---- sun shadows: the same draws, depth only (counted separately: begin() resets the renderer's counter) ----
-    const d0 = R.stats.draws; this.shadowDraws = 0;
+    this.shadowDraws = 0;
     if (wantShadow && R.shadowBegin(env)) {
       R.statics(W.chunks, env, W, A, 0);
       if (inst) inst.drawShadow(R);
       R.skinBegin(env, W, A);
       for (const k of vis) { if (!R.shadowNear(k.x, k.y, k.z, 5)) continue; const M = k.Mlo || k.M; R.skin(M.geo, k.bones, M.nb, null, 0, 0); R.skin(k.dModel.lod || k.dModel.geo, k.dBones, k.ch.nb, null, 0, 0); }
       for (const h of heroes) if (h._d2 < 40 * 40) R.skin(h.model.lod || h.model.geo, h.ch.bones, h.ch.nb, null, 0, 0);
-      for (const G of this.props.groups) R.skin(G.geo, G.bones, G.objs.length, null, 0, 0);
+      CartPool.props(this, R);
       for (const G of crowds) if (R.shadowNear(G.cx, 1, G.cz, G.rad)) R.skin(G.far ? G.far.geo : G.geo, G.bones, G.objs.length, null, 0, 0);
       if (this.man) R.skin(this.man.model.geo, this.man.ch.bones, this.man.ch.nb, null, 0, 0);
       R.shadowEnd();
-      this.shadowDraws = R.stats.draws - d0;
+      this.shadowDraws = R.stats.shDraws;
     }
     // ---- main pass ----
     R.begin(env);
@@ -22557,13 +22627,14 @@ Object.assign(CartRaceScene.prototype, {
     }
     for (const h of heroes) if (h._in) R.skin(h._d2 > 40 * 40 && h.model.far ? h.model.far : h._d2 > 10 * 10 && h.model.lod ? h.model.lod : h.model.geo, h.ch.bones, h.ch.nb, null, h.ch.face, 0.4);
     for (const G of crowds) R.skin(!G._near && G.far ? G.far.geo : G.geo, G.bones, G.objs.length, null, 3, 0.3);
-    for (const G of this.props.groups) R.skin(G.geo, G.bones, G.objs.length, null, 0, 0.5);
+    CartPool.props(this, R);
     cartItemsRender(this, R);   // rubber ducks, bombs, sky missiles (43_cart_da_items.js)
     if (this.ofx && this.ofx.render) this.ofx.render(this, R); if (this.rules.render) this.rules.render(this, R);   // royale repair kits, an arena's moving pieces
     if (this.man) R.skin(this.man.model.geo, this.man.ch.bones, this.man.ch.nb, null, 3, 0.3);
     if(this.replaying){
       for(const k of field) if(k._in) R.flat.flat(k.x,this.terrain.height(k.x,k.z)+0.04,k.z,3,5,k.yaw,BURNS_SPRITES.R.shadow,[0,0,0],0.57,false);
     } else this.pushSprites(R, env);
+    if (this.eld) eldFilterSprites(R);
     R.sprites(env, BURNS_SPRITES.T);
   },
   // dynamic point lights: car lights, weapon flashes, fires (the renderer keeps the most relevant 12–16)
@@ -38053,6 +38124,13 @@ CART_TRACK_RULES.electricdeep = {
     B.eels.forEach((e, i) => L.eels.push(Object.assign({}, e, { st: 'rest', t: -i * 3.6 - 1.5, sd: i % 2 ? 1 : -1, d: 0, mask: 0, segs: G.eels.slice(i * ELD_EEL_N, (i + 1) * ELD_EEL_N) })));
     L.tube = { s0: B.S.tube0, s1: B.S.tube1, hoops: B.hoops, st: 'idle', u: 0, c: -1, mask: 0 };
     L.jolt = { obj: G.jolt[0], x: B.mon.x, z: B.mon.z };
+    L.snow = Array.from({length: 70}, (_, i) => ({
+      x: eldH(i*1.31)*70, y: eldH(i*4.13)*24, z: eldH(i*2.77)*70, vx: (eldH(i*5.9)-0.5)*1.2
+    }));
+    // Keep the animated crowd on its lighter mesh on phones. Switching
+    // spectator detail at the first gate coincides with the densest pack.
+    if (CartDisplay.mobile) E.crowdNear = 0;
+    CartPool.prepare(s);
     CartKit.state(s);
   },
   onUpdate(s, dt, racing) {
@@ -38245,13 +38323,19 @@ function eldDraw(s, L, R, S, t) {
       for (const e of a.el) { const y = 1.4 + ((t * 6 + a.i) % 1) * 5.5; R.bbs.bb(e.tx, y, e.tz, 1.4, 1.4, S.spark, C.ice, 0.9, true); }
     } else if (a.st === 'zap') {
       const al = 1 - a.u * 0.5;
-      // a thick, bright arc: a wide soft glow under the whole span, a fat white-hot main bolt, two thinner strands
-      { const dx = e1.x - e0.x, dz = e1.z - e0.z, l = Math.hypot(dx, dz) || 1; R.bbs.streak((e0.x + e1.x) / 2, 1.4, (e0.z + e1.z) / 2, dx / l, 0, dz / l, l * 1.08, 4.2, S.glow, C.cyan, 0.75 * al); R.bbs.streak((e0.x + e1.x) / 2, 1.4, (e0.z + e1.z) / 2, dx / l, 0, dz / l, l * 1.04, 1.8, S.glow, C.white, 0.6 * al); R.bbs.streak((e0.x + e1.x) / 2, 1.35, (e0.z + e1.z) / 2, dx / l, 0, dz / l, l, 1.0, S.streak, C.white, al);
-        for (let i = 0; i <= 8; i++) { const u = i / 8, fl = 0.75 + 0.25 * eldH(Math.floor(t * 24) + i * 3 + a.i); R.bbs.bb(lerp(e0.x, e1.x, u), 1.5, lerp(e0.z, e1.z, u), 5.2 * fl, 4.4 * fl, S.glow, i % 2 ? C.cyan : C.ice, 0.7 * al, true); } }
+      // Keep the warning and all three bolts. Use one wash behind the white
+      // core instead of stacking broad translucent layers across the road.
+      const dx = e1.x - e0.x, dz = e1.z - e0.z, len = Math.hypot(dx, dz) || 1;
+      const cx = (e0.x + e1.x) / 2, cz = (e0.z + e1.z) / 2;
+      R.bbs.streak(cx, 1.4, cz, dx/len, 0, dz/len, len*1.08, 3.6, S.glow, C.cyan, al);
+      R.bbs.streak(cx, 1.35, cz, dx/len, 0, dz/len, len, 1, S.streak, C.white, al);
+      for (let i = 0; i <= 6; i++) {
+        const u = i/6, fl = 0.75 + 0.25 * eldH(Math.floor(t*24) + i*3 + a.i);
+        R.bbs.bb(lerp(e0.x, e1.x, u), 1.5, lerp(e0.z, e1.z, u), 4.6*fl, 3.8*fl, S.glow, i%2 ? C.cyan : C.ice, 0.85*al, true);
+      }
       for (let k = 0; k < 3; k++) eldBolt(R, S, e0.x, 1.3, e0.z, e1.x, 1.3, e1.z, 9, 1.6, k ? 0.5 : 1.05, k === 2 ? C.violet : C.cyan, al, a.i * 7 + k * 13, t);
       eldBolt(R, S, e0.tx, 9.2, e0.tz, e0.x, 1.4, e0.z, 4, 0.9, 0.18, C.cyan, al, a.i + 40, t); eldBolt(R, S, e1.tx, 9.2, e1.tz, e1.x, 1.4, e1.z, 4, 0.9, 0.18, C.cyan, al, a.i + 50, t);
       R.flat.flat(a.x, 0.1, a.z, a.hw * 2 + 6, 9, a.yaw, S.glow, C.ice, 0.8 * al, true);
-      R.bbs.bb(a.x, 1.6, a.z, 12, 6, S.glow, C.cyan, 0.55 * al, true);
     }
   }
   for (const j of L.jellies) {
@@ -38311,12 +38395,44 @@ function eldDraw(s, L, R, S, t) {
   { const J = L.jolt, o = J.obj; if (o && near(J.x, J.z, 320)) { R.bbs.bb(J.x, o.y + 4, J.z, 46, 46, S.glow, C.cyan, 0.38, true); if (eldH(Math.floor(t * 6)) > 0.5) eldBolt(R, S, J.x, o.y + 11, J.z, J.x + (eldH(t) - 0.5) * 14, o.y + 18, J.z + (eldH(t * 2) - 0.5) * 14, 5, 2.4, 0.3, C.volt, 0.9, 77, t); } }
   // smoke over the vents
   for (const v of s.E.eld.vents) if (near(v[0], v[1], 140)) for (let i = 0; i < 3; i++) { const u = (t * 0.25 + i / 3) % 1; R.bbs.bb(v[0] + Math.sin(t * 0.7 + i) * u * 2, v[2] + 1 + u * 14, v[1], 4 + u * 7, 4 + u * 7, S.smoke, [0.12, 0.1, 0.12], 0.55 * (1 - u), false); }
-  // marine snow: specks drifting slowly down through the light round the camera (no state: a wrapped box)
-  for (let i = 0; i < 70; i++) {
-    const bx = 70, by = 24, ox = eldH(i * 1.31) * bx, oz = eldH(i * 2.77) * bx, oy = eldH(i * 4.13) * by;
-    const x = cam.x - bx / 2 + ((((ox + t * (eldH(i * 5.9) - 0.5) * 1.2 - cam.x) % bx) + bx) % bx), z = cam.z - bx / 2 + ((((oz + t * 0.3 - cam.z) % bx) + bx) % bx), y = ((((oy - t * 0.5) % by) + by) % by);
+  // Marine snow wraps around the camera. The seed positions and drift
+  // velocities are constant for the entire race.
+  for (let i = 0; i < L.snow.length; i++) {
+    const p = L.snow[i];
+    const x = cam.x - 35 + ((p.x + t*p.vx - cam.x) % 70 + 70) % 70;
+    const z = cam.z - 35 + ((p.z + t*0.3 - cam.z) % 70 + 70) % 70;
+    const y = ((p.y - t*0.5) % 24 + 24) % 24;
     R.bbs.bb(x, y + 0.3, z, 0.22, 0.22, S.dot, i % 5 ? C.snow : C.cyan, 0.75, true);
   }
+}
+
+// Cull before sorting and expanding the billboard quads. Only the camera-facing
+// batch has constant depth across a sprite. Leave ground warnings untouched.
+function eldFilterSprites(R) {
+  const batch = R.bbs, v = batch.rec, m = R.VP;
+  let out = 0;
+  for (let i = 0; i < batch.n * 16; i += 16) {
+    const d = v[i+15];
+    if (d < R.near) continue;
+    const x = v[i], y = v[i+1], z = v[i+2];
+    const w = Math.abs(v[i+3]) + Math.abs(v[i+5]);
+    const h = Math.abs(v[i+4]) + Math.abs(v[i+6]);
+    if (Math.abs(m[0]*x + m[4]*y + m[8]*z + m[12]) > d + R.P[0]*w ||
+        Math.abs(m[1]*x + m[5]*y + m[9]*z + m[13]) > d + R.P[5]*h) continue;
+    // The chase camera can pass straight through a jelly halo or a bubble.
+    // Shrink and fade those layers before they fill the entire display.
+    // Start the fade earlier on the long searchlight shafts.
+    const fade = Math.max(6, Math.max(w, h)*0.5);
+    if (d < fade) {
+      const a = (d/fade - 1/3)*1.5;
+      if (a <= 0) continue;
+      for (let j = 3; j <= 6; j++) v[i+j] *= a;
+      for (let j = 11; j <= 14; j++) v[i+j] *= a;
+    }
+    if (out !== i) v.copyWithin(out, i, i+16);
+    out += 16;
+  }
+  batch.n = out / 16;
 }
 
 if (typeof window !== 'undefined') setTimeout(() => {
@@ -45963,10 +46079,20 @@ const CartDisplay = {
     const bad=dt>1/44;
     scene.slowT=Math.max(0,(scene.slowT||0)+(bad?Math.min(dt,.16):-dt));
     scene.fastT=dt<1/53 ? (scene.fastT||0)+dt : Math.max(0,(scene.fastT||0)-dt*2);
+    // Each change rebuilds all colour, depth and bloom targets. If a phone
+    // immediately struggles again at the higher resolution on Electric Deep,
+    // give it a longer stretch of smooth frames before the next attempt.
+    const reefAuto=scene.eld && this.mobile && this.mode==='auto';
+    if(reefAuto && scene.scaleTrial>0)scene.scaleTrial-=Math.min(dt,.16);
     if(scene.slowT>=1 && q>floor){
+      if(reefAuto){
+        scene.scaleDelay=scene.scaleTrial>0 ? Math.min(24,(scene.scaleDelay||3)*4) : 3;
+        scene.scaleTrial=0;
+      }
       scene.q=Math.max(floor,q-.125);
       scene.slowT=scene.fastT=0;
-    }else if(scene.fastT>=3 && q<1){
+    }else if(scene.fastT>=(scene.scaleDelay||3) && q<1){
+      if(reefAuto)scene.scaleTrial=4;
       scene.q=Math.min(1,q+.125);
       scene.slowT=scene.fastT=0;
     }
