@@ -3599,7 +3599,12 @@ const BurnsUIKit = {
     ctx.fillStyle = 'rgba(255,255,255,0.18)'; burnsRR(ctx, b.x + 4, y + 3, b.w - 8, b.h * 0.38, Math.min(12, b.h / 3)); ctx.fill();
     ctx.fillStyle = b.disabled ? 'rgba(255,255,255,0.4)' : b.textColor || '#ffffff';
     ctx.font = `${b.size || Math.min(16, b.h * 0.36)}px ${FONT_DISPLAY}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(b.label, b.x + b.w / 2, y + b.h / 2 + 1);
+    if (b.subLabel) {
+      ctx.fillText(b.label,b.x+b.w/2,y+b.h/2-7,b.w-12);
+      ctx.fillStyle='#fff';
+      ctx.font='bold 11px system-ui, sans-serif';
+      ctx.fillText(b.subLabel,b.x+b.w/2,y+b.h/2+9,b.w-12);
+    } else ctx.fillText(b.label, b.x + b.w / 2, y + b.h / 2 + 1);
     ctx.restore();
     if (b._press > 0) b._press -= 0.016;
   },
@@ -14964,7 +14969,8 @@ class BurnsMissions {
     const m = this.get(id); if (!m || m.state === 'done' || m.state === 'active') return false;
     if (m.state === 'locked') return false;
     m.state = 'active'; m.n = 0; m.t = 0; m.data = {};
-    if (m.def.time) m.left = m.def.time;
+    m.left = m.def.time || undefined;
+    if (typeof BurnsRetry !== 'undefined') BurnsRetry.remember(this.g,m);
     this.track(id);
     const pl = this.g.player;
     m.used = !m.def.use || !!(pl && pl.power === m.def.use && pl.powerT > 0);
@@ -15018,13 +15024,15 @@ class BurnsMissions {
     if (this.tracked === m.id) this.tracked = null;
     if (m.def.hold && g.player && g.player.held === m.def.hold) g.player.hold(null);
     this.refresh();
+    if (typeof BurnsOutings !== 'undefined') BurnsOutings.done(g,m);
   }
   fail(id, why) {
     const m = this.get(id); if (!m || m.state !== 'active') return;
     m.state = 'available'; this.g.navTT = 0;
     if (m.def.hold && this.g.player && this.g.player.held === m.def.hold) this.g.player.hold(null);
     if (m.def.onFail) m.def.onFail(this.g, m);
-    this.g.banner('MISSION FAILED', why || m.def.name, { col: '#ff4a4a', small: true });
+    if (m.launch && typeof BurnsRetry !== 'undefined') BurnsRetry.failed(this.g,m,why);
+    else this.g.banner('MISSION FAILED', why || m.def.name, { col: '#ff4a4a', small: true });
     burnsSfx('powerdown', { vol: 0.6 });
   }
   // generic events: 'pickup', 'defeat', 'talk', 'spotted', 'pound', 'mount', 'bell', 'spring', 'flames', custom...
@@ -15062,7 +15070,7 @@ class BurnsMissions {
   // Brady used a backpack item / power-up: satisfies active missions with use: id
   noteUse(id) { for (const m of this.list) if (m.state === 'active' && m.def.use === id && !m.used) { m.used = true; if (!m.def.silent) this.g.toast(`${BurnsPack.get(id).name} \u2713 ${m.def.short || m.def.name}`); } }
   used(id) { const m = this.get(id); return !!(m && m.used); }
-  track(id) { const m = this.get(id); if (m && m.state === 'active') { this.tracked = id; this.g.navTT = 0; } }
+  track(id) { const m = this.get(id); if (m && m.state === 'active') { this.tracked = id; this.g.navTT = 0; if (m.def.side) this.g.sidePin = null; } }
   side() { return this.list.filter(m => m.def.side); }
   // the next thing to do (for the HUD tracker): the tracked mission, else the latest active one
   tracker() {
@@ -15710,10 +15718,10 @@ class BurnsPlayScene {
     if (this.def.onResume) { try { this.def.onResume(this, sub, how); } catch (e) { console.error(e); } }
   }
   // open worlds: the hub map works as a fast-travel map (def.travel(g, worldId) moves Brady to that place)
-  openTravelMap() {
+  openTravelMap(select) {
     if (typeof BurnsHubScene === 'undefined') return;
     const g = this; this.suspended = true; Input.camDrag = false;
-    Game.setScene(new BurnsHubScene({ travel: {
+    Game.setScene(new BurnsHubScene({ select, travel: {
       go: w => { Game.setScene(g); g.resumeFrom(null, 'map'); if (g.def.travel) g.def.travel(g, w); },
       back: () => { Game.setScene(g); g.resumeFrom(null, 'map'); },
       // def.mapProject(g, worldId, rect) -> {x, y}: where a world's pin sits; def.mapDraw(g, ctx, rect, t): the city itself
@@ -15796,6 +15804,7 @@ class BurnsPlayScene {
     if (Input.mode !== (wantUI ? 'ui' : 'game')) Input.setMode(wantUI ? 'ui' : 'game');
     if (this.state === 'results') { this.updateResults(dt); return; }
     if (this.paused) { this.updatePause(dt); return; }
+    if (this.retryOffer && BurnsRetry.show(this)) return;
     if (this.cine && !this.dialog.open && this.skipRect) for (const t of Input.taps) { const r = this.skipRect; if (t.x >= r.x - 10 && t.x <= r.x + r.w + 10 && t.y >= r.y - 10 && t.y <= r.y + r.h + 10) { this.cine.skip(); break; } }
     if (Input.pausePressed && !this.dialog.open) { this.openPause(); return; }
     this.readInput();
@@ -16131,7 +16140,10 @@ class BurnsPlayScene {
     if (!frozen) this.adapt(fdt);
     const vdt = frozen ? 0 : fdt;
     // streaming tiles: a few ms of building per frame (never while frozen)
-    if (this.tiles && !frozen) this.tiles.step();
+    if (this.tiles && !frozen && this.tiles.busy()) {
+      const ms = this.tiles.T.budget || 4;
+      this.tiles.step(fdt > .024 ? Math.min(ms,1.5) : ms);
+    }
     // visuals that run per rendered frame
     this.fx.update(vdt * this.slow * (this.cineSlow || 1));
     this.updateCamera(vdt || 1e-4);
@@ -17054,6 +17066,7 @@ const BurnsUI = {
     const W = Game.cssW, H = Game.cssH, sv = BurnsSave.get(), st = Save.data.settings, bs = sv.settings;
     const bw = Math.min(260, W * 0.62), x = (W - bw) / 2;
     const list = [];
+    if (g.pauseTab === 'retry') return BurnsRetry.buttons(g);
     if (g.pauseTab === 'pack' || g.pauseTab === 'board' || g.pauseTab === 'trade') return this.buildMenu(g);
     if (g.pauseTab === 'citymap' && typeof BurnsNav !== 'undefined') return BurnsNav.buildMap(g);
     if (g.pauseTab === 'testjump' && typeof BurnsTestJump !== 'undefined') return BurnsTestJump.build(g);   // playtest mode (42_burns_zz_testjump.js)
@@ -17126,6 +17139,7 @@ const BurnsUI = {
     return list;
   },
   updatePause(g, dt) {
+    if (Input.pausePressed && g.pauseTab === 'retry') { BurnsRetry.finish(g,false); return; }
     if (Input.pausePressed) { if (g.pauseTab === 'pack' || g.pauseTab === 'board' || g.pauseTab === 'trade') g.menuBack(); else if (g.pauseTab !== 'main') { g.pauseTab = 'main'; g.buildPause(); } else g.closePause(); return; }
     if (g.pauseTab === 'testjump' && typeof BurnsTestJump !== 'undefined') BurnsTestJump.update(g);
     const hit = BurnsUIKit.hitButtons(g.pauseUI);
@@ -17135,6 +17149,7 @@ const BurnsUI = {
   drawPause(ctx, g) {
     const W = Game.cssW, H = Game.cssH;
     ctx.fillStyle = 'rgba(6,3,14,0.72)'; ctx.fillRect(0, 0, W, H);
+    if (g.pauseTab === 'retry') { BurnsRetry.draw(ctx,g); return; }
     if (g.pauseTab === 'missions') { this.drawMissions(ctx, g); BurnsUIKit.drawButtons(ctx, g.pauseUI); return; }
     if (g.pauseTab === 'citymap' && typeof BurnsNav !== 'undefined') { BurnsNav.drawMap(ctx, g); BurnsUIKit.drawButtons(ctx, g.pauseUI); return; }
     if (g.pauseTab === 'testjump' && typeof BurnsTestJump !== 'undefined') { BurnsTestJump.draw(ctx, g); return; }
@@ -17201,7 +17216,11 @@ const BurnsUI = {
       } else if (r.kind === 'quest') {
         const m = r.m, d = m.def;
         if (m.state === 'available' && (d.start === 'board' || (!d.giver && d.start !== 'auto' && d.start !== 'trigger'))) list.push({ x: bx, y: by, w: F.btnW, h: bh, label: 'ACCEPT', size: 12, primary: true, fn: () => g.boardAccept(m.id) });
-        else if (m.state === 'active') { const tr = g.missions.tracked === m.id; list.push({ x: bx, y: by, w: F.btnW, h: bh, label: tr ? 'TRACKED' : 'TRACK', size: 11, disabled: tr, fn: () => { g.missions.track(m.id); g.buildPause(); } }); }
+        else if (typeof BurnsOutings !== 'undefined' && BurnsOutings.giver(g,m)) {
+          const pinned=g.sidePin===m.id;
+          list.push({ x:bx,y:by,w:F.btnW,h:bh,label:pinned?'UNPIN':'GUIDE',size:12,textColor:'#4cf2ff',fn:()=>BurnsOutings.select(g,m) });
+        }
+        else if (m.state === 'active') { const tr = g.missions.tracked === m.id && !g.sidePin; list.push({ x: bx, y: by, w: F.btnW, h: bh, label: tr ? 'TRACKED' : 'TRACK', size: 11, disabled: tr, fn: () => { g.missions.track(m.id); g.buildPause(); } }); }
       } else if (r.kind === 'trade') {
         const done = g.tradeDone(r.a, r.t, r.i), ok = !done && g.canPay(r.t.give);
         list.push({ x: bx, y: by, w: F.btnW, h: bh, label: done ? 'TRADED' : 'TRADE', size: 12, primary: ok, disabled: !ok, fn: () => g.doTrade(r.a, r.t, r.i) });
@@ -17290,7 +17309,7 @@ const BurnsUI = {
         const foot = m.state === 'available' && gname && d.start !== 'board' ? `Talk to ${gname}` + (rw ? ' · ' : '') : '';
         if (foot || rw || d.token) para((foot ? foot : '') + (rw ? 'REWARD: ' + rw : '') + (d.token ? (rw ? ' + ' : 'REWARD: ') + 'BURN TOKEN' : ''), tx, y + 29 + n * 13 + 2, tw, foot ? '#ffd84a' : '#9aff7a', 1);
         if (m.state === 'done') this.text(ctx, '✓ DONE', F.x + F.cw - F.btnW / 2 - 10, y + h / 2, 11, '#7aff5a', { stroke: false });
-        else if (m.state === 'available' && !(d.start === 'board' || (!d.giver && d.start !== 'auto' && d.start !== 'trigger'))) this.text(ctx, gname ? 'SEE ' + gname.split(' ')[0] : 'FIND IT', F.x + F.cw - F.btnW / 2 - 10, y + h / 2, 9, '#ffd84a', { stroke: false });
+        else if (m.state === 'available' && !(typeof BurnsOutings !== 'undefined' && BurnsOutings.giver(g,m)) && !(d.start === 'board' || (!d.giver && d.start !== 'auto' && d.start !== 'trigger'))) this.text(ctx, gname ? 'SEE ' + gname.split(' ')[0] : 'FIND IT', F.x + F.cw - F.btnW / 2 - 10, y + h / 2, 9, '#ffd84a', { stroke: false });
       } else if (r.kind === 'trade') {
         const t = r.t, done = g.tradeDone(r.a, r.t, r.i);
         const give = BurnsGoods.list(t.give), gd = give.find(e => e.k === 'pack');
@@ -18048,15 +18067,45 @@ class BurnsTiles {
     }
     this.checkT -= dt; if (this.checkT > 0) return; this.checkT = 0.2;
     const x = p.x, z = p.z;
-    for (const t of this.want(x, z, this.loadR)) if (t.state === 'none') { t.state = 'queued'; this.queue.push(t); }
-    this.queue.sort((a, b) => this.dist(a, x, z) - this.dist(b, x, z));
-    for (const t of this.tiles.values()) if (t.state !== 'none' && this.dist(t, x, z) > this.freeR) this.free(t);
+    // Prefer nearby collisions. At riding speed project four seconds ahead,
+    // keeping at most two extra tiles. Reconsider on every direction change.
+    const vehicle = p.vehicle, speed = vehicle ? vehicle.speed : Math.hypot(p.vx,p.vz);
+    const lead = this.T.lookAhead && speed > 5 ? Math.min(80,4*speed) : 0;
+    const dx = lead ? lead * (vehicle ? Math.sin(vehicle.yaw) : p.vx/speed) : 0;
+    const dz = lead ? lead * (vehicle ? Math.cos(vehicle.yaw) : p.vz/speed) : 0;
+    const S=this.size, B=this.g.world.bounds, R=this.loadR+lead;
+    const i0=Math.floor(Math.max(B.x0,x-R)/S), i1=Math.floor((Math.min(B.x1,x+R)-.01)/S);
+    const j0=Math.floor(Math.max(B.z0,z-R)/S), j1=Math.floor((Math.min(B.z1,z+R)-.01)/S);
+    this.queue.length=0;
+    for (const t of this.tiles.values()) {
+      if (t.state==='queued') t.state='none';
+      else if (t.state==='ready' && this.dist(t,x,z)>this.freeR) this.free(t);
+      else if (t.state==='building') t.freeMe=this.dist(t,x,z)>this.freeR;
+    }
+    let first=null, second=null;
+    for (let i=i0;i<=i1;i++) for (let j=j0;j<=j1;j++) {
+      const t=this.tileAt(i,j);
+      if (t.state!=='none' && !lead) continue;
+      const d=this.dist(t,x,z), ahead=lead ? this.dist(t,x+dx,z+dz) : d;
+      if (d<=this.loadR) {
+        if (t.state!=='none') continue;
+        t.priority = d < S*.75 ? d : Math.max(S*.75,d*.35+ahead*.65);
+        t.state='queued'; this.queue.push(t);
+      } else if (lead && ahead<=this.loadR) {
+        t.priority=R+ahead;
+        if (!first || t.priority<first.priority) { second=first; first=t; }
+        else if (!second || t.priority<second.priority) second=t;
+      }
+    }
+    this.queue.sort((a,b)=>a.priority-b.priority);
+    if (first && first.state==='none') { first.state='queued'; this.queue.push(first); }
+    if (second && second.state==='none') { second.state='queued'; this.queue.push(second); }
   }
   // once per rendered frame: build for at most `budget` ms
   step(budget) {
     const t0 = performance.now(); budget = budget || this.T.budget || 4;
     // a finished tile's people join a few per frame (each new actor costs a little)
-    for (let k = 0; k < 3 && this.people.length; k++) { const [t, d] = this.people.shift(); if (t.state !== 'ready') continue; const a = new BurnsActor(this.g, d); this.g.actors.push(a); t.actors.push(a); }
+    for (let k = 0; k < 3 && this.people.length && performance.now()-t0 < budget; k++) { const [t, d] = this.people.shift(); if (t.state !== 'ready') continue; const a = new BurnsActor(this.g, d); this.g.actors.push(a); t.actors.push(a); }
     while (performance.now() - t0 < budget) {
       if (!this.job) { const t = this.queue.shift(); if (!t) break; if (t.state !== 'queued') continue; this.begin(t); }
       const J = this.job; let done = true;
@@ -18095,6 +18144,7 @@ class BurnsTiles {
     for (const a of gone) a.removed = true;
     if (gone.size) g.actors = g.actors.filter(a => !gone.has(a));
     t.actors = [];
+    if (this.people.length) this.people = this.people.filter(pair=>pair[0]!==t);
     if (W.inst) W.inst.freeTile(t);
     if (W.crowd) W.crowd.freeTile(t);
     W.tileFree(t);
@@ -18102,7 +18152,10 @@ class BurnsTiles {
   }
   // build everything within R of (x, z) right now (the loading screen, a teleport)
   prime(x, z, R) {
-    for (const t of this.want(x, z, R === undefined ? this.size * 0.75 : R)) {
+    this.checkT=0;
+    const targets = this.want(x, z, R === undefined ? this.size * 0.75 : R);
+    if (this.job && targets.includes(this.job.t)) this.job.t.freeMe=false;
+    for (const t of targets) {
       if (t.state === 'ready') continue;
       if (this.job && this.job.t === t) { const J = this.job; if (J.it) { try { while (!J.it.next().done); } catch (e) { console.error(e); } } this.end(t); continue; }
       if (t.state === 'queued') this.queue = this.queue.filter(q => q !== t);
@@ -28266,10 +28319,8 @@ const BurnsNav = {
   nextSide(g) {
     let best = Infinity, actor, id;
     for (const m of g.missions.list) {
-      const d = m.def;
-      if (!d.side || !d.giver || m.state !== 'available' || d.secret || d.start === 'auto' || d.start === 'trigger') continue;
-      const a = g.actor(d.giver);
-      if (!a || a.hidden || a.removed || a.defeated) continue;
+      const a = BurnsOutings.giver(g,m);
+      if (!a) continue;
       const dx = a.x - g.player.x, dz = a.z - g.player.z, d2 = dx*dx + dz*dz;
       if (d2 < best) { best = d2; actor = a; id = m.id; }
     }
@@ -28281,6 +28332,13 @@ const BurnsNav = {
     for (const q of all) {
       if (q.side || (q.mission && M.get(q.mission)?.def.side)) { if (!side) side = q; }
       else if (!main) main = q;
+    }
+    if (g.sidePin && M) {
+      const pin = BurnsOutings.pin(g,M.get(g.sidePin));
+      if (!pin) g.sidePin = null;
+      else if (side?.label !== 'BURN TOKEN' && !(g.boss && g.boss.active && !g.boss.defeated)) {
+        side = pin; all.unshift(pin);
+      }
     }
     // World-specific boss instructions replace only the main objective.
     if (!side && M && g.player && !(g.boss && g.boss.active && !g.boss.defeated)) {
@@ -28462,7 +28520,7 @@ const BurnsNav = {
     const dtxt = G.dist > 999 ? (G.dist / 1000).toFixed(1) + ' km' : Math.round(G.dist) + ' m';
     const previous = G.side && g.navMain && g.navMain.pin;
     o.visible = G.dist > 12 && g.R.project(G.x, (G.y ?? g.world.height(G.x, G.z)) + 2.5, G.z, W, H, o)
-      && o.x > 24 && o.x < W - 24 && o.y > 60 && o.y < y - 48
+      && o.x > 24 && o.x < W - 24 && o.y > (g.pop ? Math.max(110,(g.topStack||0)+85) : 60) && o.y < y - 48
       && !(previous && previous.visible && Math.abs(o.x-previous.x) < 48 && Math.abs(o.y-previous.y) < 38);
     if (o.visible) {
       ctx.save(); ctx.translate(o.x, o.y); ctx.fillStyle = col; ctx.strokeStyle = 'rgba(10,6,24,0.85)'; ctx.lineWidth = 2;
@@ -28525,6 +28583,11 @@ const BurnsNav = {
     }));
     list.push(Object.assign(zoom, {x:px, y:bottom-42, w:hasTravel ? half : pw, h:42}));
     if (hasTravel) list.push(Object.assign(travel, {x:px+half+10, y:bottom-42, w:half, h:42, size:Math.min(12,half/10)}));
+    if (hasTravel && g.worldId === 500) {
+      travel.disabled = BurnsOutings.busy(g);
+      if (travel.disabled) travel.label = 'IN CHALLENGE';
+      else BurnsOutings.shortcuts(g,list,M,px,pw,bottom);
+    }
     list.focus = 0;
     return list;
   },
@@ -28620,7 +28683,11 @@ const BurnsNav = {
       y += 19;
     }
     y += 4;
-    if (C.legend) line(C.legend, 'rgba(255,255,255,0.6)', 10);
+    if (C.legend && y < g.pauseUI[1].y-12) line(C.legend, 'rgba(255,255,255,0.6)', 10);
+    if (g.worldId === 500 && y < g.pauseUI[1].y-12) {
+      const count = (BurnsSave.flag(500,'trail') || []).length;
+      line('PLAYA TRAIL  ' + count%3 + '/3   ·   3 SIDE JOBS EARN 25 GLOW', BURNS_NAV.hex, 11);
+    }
   }
 };
 
@@ -28671,6 +28738,296 @@ if (typeof window !== 'undefined') {
   window.addEventListener('blur', () => { BurnsNav.shift = false; });
   window.BRADY_BURNS = Object.assign(window.BRADY_BURNS || {}, { BurnsNav, BURNS_NAV, BurnsEBikeModel });
 }
+
+/* ---- 41_burns_outings.js ---- */
+/* Shortcuts and side jobs. Always use the normal travel confirmation.
+   Live targets and retry closures belong to the current scene. */
+const BurnsOutings = {
+  busy(g) {
+    if (g.worldId !== 500) return false;
+    const s = BURNS_OW.state;
+    if (s.race?.on || s.bout?.on || BurnsOW.bungeeOn(g) || g.cine || g.player.locked) return true;
+    for (const m of g.missions.list) if (m.state === 'active' &&
+      (m.left != null || m.data.melt != null || m.data.left != null)) return true;
+    return false;
+  },
+  stop(g, target) {
+    if (!target || g.worldId !== 500 || this.busy(g)) return null;
+    const sv = BurnsSave.get(), visible = BurnsWorlds.visible();
+    const direct = Math.hypot(g.player.x-target.x, g.player.z-target.z);
+    let best = direct - 60, place = null;
+    for (const q of BURNS_OW.PLACES) {
+      if (!sv.unlocked[q.world] || !visible.includes(q.world) || !BurnsWorlds.get(q.world)) continue;
+      // Score the actual arrival point five metres outside the door.
+      const d = Math.hypot(q.x+Math.sin(q.yaw)*5-target.x, q.z+Math.cos(q.yaw)*5-target.z);
+      if (d < best) { best = d; place = q; }
+    }
+    return place && { world:place.world, name:place.name, save:Math.floor(direct-best), left:Math.ceil(best) };
+  },
+  shortcuts(g, list, M, x, w, bottom) {
+    if (g.worldId !== 500) return;
+    const top = M.y + (M.portrait ? M.h+22 : 12);
+    const main = this.stop(g,g.navMainTarget), side = this.stop(g,g.navSideTarget);
+    let y = bottom-99;
+    const offer = (q,target,prefix,detail) => {
+      if (!q || y-42 < top+65) return;
+      const label = prefix + ' VIA ' + q.name.toUpperCase();
+      const b = { x, y:y-42, w, h:42, label, size:12, textColor:target.col, stop:q,
+        subLabel:detail || 'Save ' + q.save + ' m   ·   ' + q.left + ' m left to go',
+        fn:()=>{
+          if (this.stop(g,target)?.world !== q.world) { g.buildPause(); return; }
+          g.paused = false; g.openTravelMap(q.world);
+        }};
+      list.splice(1,0,b);
+      y -= 49;
+    };
+    if (main && side && main.world===side.world) {
+      offer(main,g.navMainTarget,'BOTH','Save ' + main.save + ' m on main   ·   ' + side.save + ' m on side');
+    } else {
+      if (!main || y-91 >= top+65) offer(side,g.navSideTarget,'SIDE');
+      offer(main,g.navMainTarget,'MAIN');
+    }
+  },
+  giver(g,m) {
+    if (!m || m.state !== 'available' || !m.def.side || !m.def.giver || m.def.secret ||
+        m.def.start === 'auto' || m.def.start === 'trigger' || m.def.start === 'board') return null;
+    const a = g.actor(m.def.giver);
+    return a && !a.removed && !a.hidden && !a.defeated ? a : null;
+  },
+  pin(g,m) {
+    const a = this.giver(g,m);
+    return a && { x:a.x, y:a.y, z:a.z, mission:m.id, side:true, label:'TALK TO '+(a.def.name || 'THEM') };
+  },
+  select(g,m) {
+    if (!this.giver(g,m)) return;
+    g.sidePin = g.sidePin === m.id ? null : m.id;
+    g.navTT = 0;
+    g.closePause();
+    if (g.sidePin && !BurnsNav.on('sideGuide')) g.toast('Side arrow is off. See Pause to enable it.');
+  },
+  done(g,m) {
+    if (g.worldId !== 500 || !m.def.side || m.def.secret) return;
+    // Save new, unique mission IDs together with Glow. No reload bonuses.
+    const sv = BurnsSave.get(), ids = Array.isArray(sv.flags['500:trail']) ? sv.flags['500:trail'] : [];
+    if (ids.includes(m.id)) return;
+    ids.push(m.id); sv.flags['500:trail'] = ids;
+    const reward = ids.length % 3 === 0;
+    if (reward) g.addGlow(25);
+    g.saveRun();
+    const next = BurnsNav.nextSide(g);
+    if (next && !g.missions.list.some(q=>q.def.side && q.state === 'active')) g.sidePin = next.mission;
+    const name = next && g.missions.get(next.mission).def.name;
+    const line = name ? 'Nearby · ' + name + ' · ' + Math.round(Math.hypot(next.x-g.player.x,next.z-g.player.z))+' m' : 'See the quest board for more.';
+    g.banner(reward ? '3 JOBS  +25 GLOW' : 'PLAYA TRAIL  ' + ids.length%3 + '/3', line, {small:true,col:'#4cf2ff'});
+    if (reward) burnsSfx('crowd_cheer', {vol:.5});
+  }
+};
+
+// Only challenges with a safe restart and cleanup hook opt in.
+const BurnsRetry = {
+  supported: new Set(['2:alley','3:ride','5:sprint','7:race','500:w17c_sunrise','500:w17c_skate','500:w17c_ice','500:w17c_phone']),
+  remember(g,m) {
+    if (!this.supported.has(g.worldId+':'+m.id)) return;
+    const p = g.player;
+    m.launch = { x:p.x, y:p.y, z:p.z, yaw:p.yaw };
+  },
+  move(g,x,y,z,yaw) {
+    const p = g.player;
+    if (p.vehicle) p.vehicle.dismount(p);
+    p.teleport(x,y,z,yaw); g.snapCam = true; g.camYaw = yaw;
+    g.navTT = 0;
+    if (g.tiles) g.tiles.prime(x,z,80);
+  },
+  failed(g,m,why) {
+    const pos = m.launch;
+    if (!pos) return;
+    this.offer(g,m.def.name,why || 'Try for a clean run.',()=>{
+      if (m.state !== 'available') return;
+      const skate = m.id === 'w17c_skate';
+      if (skate) {
+        const r = BW17C.L.rink.rental;
+        this.move(g,r[0],g.world.height(r[0],r[1]),r[1],pos.yaw);
+      } else if (m.id !== 'w17c_sunrise') this.move(g,pos.x,pos.y,pos.z,pos.yaw);
+      else if (g.player.vehicle) g.player.vehicle.dismount(g.player);
+      if (!g.missions.start(m.id,true)) return;
+      if (skate) BW17C.skatesOn(g);
+      if (m.id === 'w17c_ice') BW17C.giveIce(g,m);
+      if (m.id === 'w17c_sunrise') BW17C.sunriseStart(g);
+    });
+  },
+  warmCar(car) {
+    if (car?.artKart && BurnsArtCars.canLoad()) BurnsArtCars.load(car.artKart.stem,false);
+  },
+  race(g,race,why) {
+    const s = BURNS_OW.state;
+    race.on = false;
+    this.warmCar(race.car || s.raceCar);
+    g.navTT = 0;
+    this.offer(g,'Round the Man',why,()=>{
+      if (s.race !== race || s.bout?.on || BurnsOW.bungeeOn(g)) return;
+      const car = race.car || s.raceCar, gate = s.gates[0];
+      if (!car || !gate) { g.toast('See Rae at the promenade.'); return; }
+      const x = gate.x-20, z = gate.z, yaw = Math.PI/2, y = g.world.height(x,z);
+      this.move(g,x,y,z,yaw);
+      Object.assign(car,{x,y,z,yaw,speed:0,parked:true});
+      car.syncMover(); car.mount(g.player);
+      s.race = { on:true, next:0, t:0, started:false, car };
+      g.missions.track('owRace');
+    });
+  },
+  offer(g,title,reason,again) {
+    g.retryOffer = {title,reason,again};
+  },
+  show(g) {
+    if (!g.retryOffer || g.state !== 'play' || g.cine || g.dialog.open ||
+        g.faintT>0 || g.player.dead || g.player.locked || g.player.grabbedBy) return false;
+    g.openPause(); g.pauseTab = 'retry'; g.buildPause();
+    return true;
+  },
+  finish(g, retry) {
+    const q = g.retryOffer;
+    if (!q) return;
+    g.retryOffer = null;
+    g.closePause();
+    if (retry) q.again();
+  },
+  buttons(g) {
+    const x = Game.cssW/2, y = Game.cssH/2, w = Math.min(Game.cssW-64,288);
+    const list = [
+      {x:x-w/2,y:y+1,w,h:46,label:'RETRY',primary:true,fn:()=>this.finish(g,true)},
+      {x:x-w/2,y:y+57,w,h:41,label:'KEEP EXPLORING',size:13,fn:()=>this.finish(g,false)}
+    ];
+    list.focus = 0;
+    return list;
+  },
+  draw(ctx,g) {
+    const q = g.retryOffer, x = Game.cssW/2, y = Game.cssH/2, w = g.pauseUI[0].w;
+    BurnsUIKit.panel(ctx,x-w/2-16,y-115,w+32,230);
+    BurnsUI.text(ctx,'TRY AGAIN?',x,y-89,11,'#ffd84a',{ui:true});
+    const title = q.title.toUpperCase();
+    BurnsUI.text(ctx,title,x,y-61,BurnsUI.fitSize(ctx,title,21,w,false),'#ffffff');
+    BurnsUI.text(ctx,q.reason,x,y-29,BurnsUI.fitSize(ctx,q.reason,13,w,true),'#ffe1ee',{ui:true});
+    BurnsUIKit.drawButtons(ctx,g.pauseUI);
+  }
+};
+
+// Look for short optional encounters on existing streets and open playa.
+const BurnsPopups = {
+  party: { title:'SPIN PARTY', col:'#ff97df', light:[1,.17,.65], radius:8, goal:3, prize:8 },
+  parade: { title:'ART CAR PARADE', col:'#7fffea', light:[.08,1,.73], radius:12, goal:8, prize:10 },
+  trail: { title:'DUST GOLD', col:'#ffdc65', light:[1,.66,.12], radius:3.5, goal:3, prize:12 },
+  speed(p) { return p.vehicle ? Math.abs(p.vehicle.speed) : Math.hypot(p.vx,p.vz); },
+  find(g) {
+    const p = g.player, s = BURNS_OW.state;
+    let near = null, d2 = 23*23;
+    for (let k=0;k<2;k++) {
+      const cars = k ? s.cruise : s.cars;
+      for (const car of cars) {
+        const a = car.mv, dist = (a.x-p.x)**2 + (a.z-p.z)**2;
+        // Never announce an event on an invisible car during a cold load.
+        if (dist >= d2) continue;
+        if (BurnsArtCars.canLoad() && BurnsArtCars.models[car.stem+'_lo']?.state !== 'ready'
+            && BurnsArtCars.models[car.stem]?.state !== 'ready') continue;
+        near = a; d2 = dist;
+      }
+    }
+    if (near) return this.begin(g,this.parade,near);
+    const crowd = g.world.crowd;
+    if (crowd && !p.vehicle) {
+      d2 = 14*14;
+      for (const a of crowd.list) {
+        if (a.hidden || a.anim !== 'dance' || Math.abs(a.y-p.y)>1.6) continue;
+        const dist = (a.x-p.x)**2 + (a.z-p.z)**2;
+        if (dist < d2) { near=a; d2=dist; }
+      }
+      if (near && g.world.raycast(p.x,p.y+1,p.z,near.x,near.y+1,near.z)>=1)
+        return this.begin(g,this.party,near);
+    }
+    // Check the whole slalom for obstructions before lighting the first ring.
+    const r = Math.hypot(p.x,p.z);
+    if (r < 65 || r > 250 || Math.abs(p.y)>2 || this.speed(p)<2) return;
+    const yaw = p.vehicle ? p.vehicle.yaw : p.yaw, dx=Math.sin(yaw), dz=Math.cos(yaw);
+    const path = [];
+    let x=p.x,z=p.z;
+    for (let i=1;i<=3;i++) {
+      const side = i===2 ? -4 : 3, reach = i*14;
+      const nx=p.x+reach*dx+side*dz, nz=p.z+reach*dz-side*dx;
+      if (Math.abs(g.world.height(nx,nz))>1 || g.world.raycast(x,1,z,nx,1,nz,false,p.vehicle?.mv)<1) return;
+      path.push({x:nx,y:0,z:nz}); x=nx; z=nz;
+    }
+    this.begin(g,this.trail,path[0],path);
+  },
+  begin(g,kind,anchor,path) {
+    g.pop = {kind,anchor,path,spin:g.player.spinId,score:0,life:24,away:0,close:false};
+  },
+  update(g,dt) {
+    const p=g.player;
+    if (g.cine || g.dialog.open || p.dead || p.locked || g.faintT>0) return;
+    if (!g.pop) {
+      if (g.time < (g.nextPop || 12)) return;
+      g.nextPop=g.time+1.5;
+      if (!BurnsOutings.busy(g) && !g.banners.length && !g.toasts.length) this.find(g);
+      return;
+    }
+    const e=g.pop, a=e.anchor, k=e.kind;
+    const d=Math.hypot(a.x-p.x,a.z-p.z);
+    if (d>35 || a.hidden || BurnsOutings.busy(g)) { g.pop=null; g.nextPop=g.time+8; return; }
+    e.life-=dt;
+    e.close = d<=k.radius && (k===this.parade || Math.abs(a.y-p.y)<3);
+    const old = e.score;
+    if (k===this.parade) {
+      if (e.close && (p.platform === a || this.speed(p)>1)) { e.away=0; e.score+=dt; }
+      else if ((e.away+=dt)>1.5) e.score=Math.max(0,e.score-dt);
+    } else if (k===this.party) {
+      if (p.spinId !== e.spin && e.close && !p.vehicle) e.score++;
+      e.spin=p.spinId;
+    } else if (e.close) {
+      e.score++;
+      if (e.score<k.goal) e.anchor=e.path[e.score];
+    }
+    if (e.score>=k.goal) {
+      g.pop=null; g.nextPop=g.time+55;
+      g.addGlow(k.prize); g.saveRun();
+      if (!burnsCalm()) g.fx.confetti(p.x,p.y+2,p.z,24);
+      burnsSfx('gift',null,'pick');
+      g.banner(k.title,'+'+k.prize+' GLOW  ·  '+(k===this.parade?'You kept up with the crew!':k===this.party?'The floor is yours!':'Clean sweep!'), {small:true,col:k.col});
+      return;
+    }
+    if (k!==this.parade && old!==e.score) {
+      burnsSfx('pick',{pitch:1+e.score*.2,vol:.7});
+      g.fx.ring(a.x,a.y+.6,a.z,2.3,k.light,.45);
+    }
+    if (e.life<=0) { g.pop=null; g.nextPop=g.time+18; }
+  },
+  draw(g,R) {
+    const e=g.pop;
+    if (!e || g.cine || g.dialog.open) return;
+    const k=e.kind, sp=BURNS_SPRITES.R, calm=burnsCalm();
+    for (let i=0;i<(e.path ? k.goal-e.score : 1);i++) {
+      const a=e.path ? e.path[e.score+i] : e.anchor;
+      const w=k.radius*2, alpha=i ? .27 : .92;
+      R.flat.flat(a.x,a.y+.09,a.z,w,w,0,sp.ring,k.light,alpha,true);
+      const height=k===this.parade?6:2.1;
+      const wave=calm ? 0 : Math.sin(g.time*3+i)*.16;
+      R.bbs.bb(a.x,a.y+height+wave,a.z,1.6,1.6,sp.glow,k.light,alpha,true);
+      if (!i) R.bbs.bb(a.x,a.y+height/2,a.z,.9,height,sp.beam,k.light,.72,true);
+    }
+  },
+  hud(ctx,g,W,H,S) {
+    const e=g.pop;
+    if (!e || g.cine || g.dialog.open || g.banners.length || g.toasts.length) return;
+    const k=e.kind, count=Math.floor(e.score), secs=Math.ceil(e.life);
+    const task=k===this.parade?'MOVE WITH IT':k===this.party?(e.close?'SPIN':'ENTER RING'):'HIT RINGS';
+    const label=task+'  '+count+'/'+k.goal+(k===this.parade?'s':'')+'   ·   '+secs+'s';
+    const w=Math.min(234,W-(W<530?142:280)), x=W/2, y=Math.max(g.topStack || 0,S.t+12)+9;
+    BurnsUI.pill(ctx,x-w/2,y,w,46,'rgba(17,9,34,.9)',k.col);
+    BurnsUI.text(ctx,k.title+'  +'+k.prize,x,y+13,11,k.col,{ui:true,stroke:false});
+    BurnsUI.text(ctx,label,x,y+29,11,'#fff',{ui:true,stroke:false});
+    ctx.fillStyle='#594764'; ctx.fillRect(x-w/2+14,y+39,w-28,3);
+    ctx.fillStyle=k.col; ctx.fillRect(x-w/2+14,y+39,(w-28)*e.score/k.goal,3);
+  }
+};
+if (typeof window !== 'undefined') Object.assign(window.BRADY_BURNS,{BurnsOutings,BurnsRetry,BurnsPopups});
 
 /* ---- 42_burns_a_bossgate.js ---- */
 /* ============================================================
@@ -29287,7 +29644,7 @@ BurnsWorlds.register({
   ],
   build(api, g) {
     const O = BURNS_OW, S = O.state = { places: [], camps: [], art: [], bikes: [], cars: [], devils: [], lamps: 0, t: 0 };
-    O._blocks = null;
+    O._blocks = O._bmap = null;
     for (const P of O.PLACES) P.home = false;
     // ---- streets on the ground paint ----
     const arc = (r, h0, h1, step) => { const pts = []; for (let h = h0; h <= h1 + 1e-6; h += step || 0.05) pts.push(O.at(h, r)); return pts; };
@@ -29350,17 +29707,17 @@ BurnsWorlds.register({
     // three circle the Man on the open playa (rideable movers), clear of the promenade lamps (r 92, 124, 156)
     for (const [stem, r, dir, a] of BURNS_OW.CIRCLE_CARS) {
       const mv = BurnsArtCars.mover(api, stem, { x: Math.sin(a) * r, z: -Math.cos(a) * r, driver: true }).mv;
-      S.cars.push({ mv, r, w: dir * 2.6 / r, a });
+      S.cars.push({ mv, stem, r, w: dir * 2.6 / r, a });
     }
     // four cruise the streets at a walking-to-biking pace: both lanes of the Esplanade and of three lettered streets
     S.cruise = [];
     for (const [stem, lane, ph, v] of BURNS_OW.STREET_CARS) {
-      try { const L = BurnsOW.carLoop(lane), c = BurnsArtCars.mover(api, stem, { driver: true }); S.cruise.push({ mv: c.mv, L, s: ph * L.len, v, i: 0, yaw: null }); } catch (e) { console.error('ow art car ' + stem, e); }
+      try { const L = BurnsOW.carLoop(lane), c = BurnsArtCars.mover(api, stem, { driver: true }); S.cruise.push({ mv: c.mv, stem, L, s: ph * L.len, v, i: 0, yaw: null }); } catch (e) { console.error('ow art car ' + stem, e); }
     }
     BurnsOW.cruise(0);
     // two anyone can DRIVE, parked on the open playa: the green dragon by the 6:00 promenade is Rae's race car (quicker)
     for (const [stem, x, z, yaw, fast] of [['sir_scorchalot', -24, 236, Math.PI, true], ['dune_chomper', 232, 36, -Math.PI / 2, false]]) {
-      try { const v = BurnsArtCars.vehicle(api, stem, Object.assign({ x, z, yaw }, fast ? { maxSpeed: 16, accel: 6, turn: 1.25 } : {})); if (fast) S.raceCar = v; } catch (e) { console.error('ow art car', e); }
+      try { const v = BurnsArtCars.vehicle(api, stem, Object.assign({ x, z, yaw }, fast ? { maxSpeed: 16, accel: 6, turn: 1.25, driveHint: 'STEER WITH THE LEFT STICK' } : {})); if (fast) S.raceCar = v; } catch (e) { console.error('ow art car', e); }
     }
     // (Quackzilla is Root Society's Disco Duck, parked on the open playa by 2:00: 42_burns_w17_e_city.js)
     // ---- the side quests' people and things ----
@@ -29392,23 +29749,35 @@ BurnsWorlds.register({
   },
   /* ---- the neighbourhoods: one tile at a time, a block per step ---- */
   tiles: {
-    size: 160, load: 300, free: 480, budget: 3.5, prime: 120,
+    size: 160, load: 300, free: 480, budget: 3.5, prime: 120, lookAhead: true,
     region: (x, z) => BURNS_OW.region(x, z),
     onRegion(g, r, prev) { if (r && prev && g.state === 'play' && !g.cine) g.toast(r.toUpperCase()); },
     *build(api, g, tile) {
       const O = BURNS_OW;
-      for (const b of O.blocks()) {
-        if (b.reserved || b.cx < tile.x0 || b.cx >= tile.x1 || b.cz < tile.z0 || b.cz >= tile.z1) continue;
-        yield* BurnsOW.fillBlock(api, g, b);
-        yield;
+      // Index once after camps reserve their lots. Preserve authored order
+      // within each tile for stable builds, including after a revisit.
+      if (!O.state.lots) {
+        const lots = O.state.lots = new Map(), size=tile.x1-tile.x0;
+        const at = (x,z) => {
+          const key = Math.floor(x/size)+':'+Math.floor(z/size);
+          if (!lots.has(key)) lots.set(key,{blocks:[],signs:[]});
+          return lots.get(key);
+        };
+        for (const b of O.blocks()) if (!b.reserved) at(b.cx,b.cz).blocks.push(b);
+        for (let k=0;k<O.RINGS.length;k++) for (let h=O.H0;h<=O.H1+1e-6;h+=.5) {
+          if (!k && (BurnsOW.blockAt(0,h)?.reserved || BurnsOW.blockAt(0,h-.5)?.reserved)) continue;
+          const q=O.at(h+.03,O.RINGS[k]+(k ? 6 : 9.5));
+          at(q[0],q[1]).signs.push({h,k,q});
+        }
       }
-      // a street sign at every intersection ('4:30 & Carousel'); on the Esplanade only beside open blocks
-      let ns = 0;
-      for (let k = 0; k < O.RINGS.length; k++) for (let h = O.H0; h <= O.H1 + 1e-6; h += 0.5) {
-        const q = O.at(h + 0.03, O.RINGS[k] + (k ? 6 : 9.5)); if (q[0] < tile.x0 || q[0] >= tile.x1 || q[1] < tile.z0 || q[1] >= tile.z1) continue;
-        if (k === 0) { const b1 = BurnsOW.blockAt(0, h), b0 = BurnsOW.blockAt(0, h - 0.5); if ((b1 && b1.reserved) || (b0 && b0.reserved)) continue; }
-        BurnsOW.streetSign(api, h, k, q);
-        if (++ns % 6 === 0) yield;
+      const lot=O.state.lots.get(tile.key);
+      if (lot) {
+        for (const b of lot.blocks) { yield* BurnsOW.fillBlock(api,g,b); yield; }
+        let ns=0;
+        for (const sign of lot.signs) {
+          BurnsOW.streetSign(api,sign.h,sign.k,sign.q);
+          if (++ns%6===0) yield;
+        }
       }
       // walk-in camping beyond Firefly: scattered tents
       const rng = mulberry32(tile.i * 7331 + tile.j * 131);
@@ -29435,19 +29804,22 @@ BurnsWorlds.register({
   },
   travel(g, w) {
     const P = BURNS_OW.PLACES.find(q => q.world === w); if (!P) return;
+    g.pop = null; g.nextPop = g.time+6;
+    if (g.player.vehicle) g.player.vehicle.dismount(g.player);
+    g.navTT = 0;
     const x = P.x + Math.sin(P.yaw) * 5, z = P.z + Math.cos(P.yaw) * 5;
     g.player.teleport(x, (P.y || 0) + 0.2, z, P.yaw); g.camYaw = P.yaw; g.snapCam = true;
     if (g.tiles) g.tiles.prime(x, z, 160);
     g.banner(P.name.toUpperCase(), BurnsWorlds.day(w) || '', { col: '#ffd84a', small: true });
   },
-  update(g, dt) { BurnsOW.update(g, dt); if (BurnsOW.updateGames) BurnsOW.updateGames(g, dt); if (BurnsOW.questHook) BurnsOW.questHook('update', g, dt); },
+  update(g, dt) { BurnsOW.update(g, dt); if (BurnsOW.updateGames) BurnsOW.updateGames(g, dt); if (BurnsOW.questHook) BurnsOW.questHook('update', g, dt); BurnsPopups.update(g, dt); },
   // an open world needs to see far: thinner fog than the small worlds (and thinner still from up high)
   env(g, env) { const k = g.cam && g.cam.y > 12 ? 0.32 : 0.55; env.fogD *= k; const M = BURNS_OW.state && BURNS_OW.state.man; if (M) BurnsManModel.light(g, M.x, M.y, M.z, M.scale); },
   drawSkinned(g, R) { BurnsOW.drawMan(g, R); if (BurnsOW.drawGamesSkinned) BurnsOW.drawGamesSkinned(g, R); },
   onRespawn(g) { if (BurnsOW.bungeeOn && BurnsOW.bungeeOn(g)) BW11Dome.abort(g); },
   drawShadows(g, R) { BurnsOW.drawMan(g, R); },
-  drawSprites(g, R) { BurnsOW.drawSprites(g, R); if (BurnsOW.drawGames) BurnsOW.drawGames(g, R); if (BurnsOW.questHook) BurnsOW.questHook('drawSprites', g, R); },
-  drawHUD(ctx, g, W, H, S) { if (BurnsOW.drawGamesHUD) BurnsOW.drawGamesHUD(ctx, g, W, H, S); if (BurnsOW.questHook) BurnsOW.questHook('drawHUD', ctx, g, W, H, S); }
+  drawSprites(g, R) { BurnsOW.drawSprites(g, R); if (BurnsOW.drawGames) BurnsOW.drawGames(g, R); if (BurnsOW.questHook) BurnsOW.questHook('drawSprites', g, R); BurnsPopups.draw(g, R); },
+  drawHUD(ctx, g, W, H, S) { if (BurnsOW.drawGamesHUD) BurnsOW.drawGamesHUD(ctx, g, W, H, S); if (BurnsOW.questHook) BurnsOW.questHook('drawHUD', ctx, g, W, H, S); BurnsPopups.hud(ctx, g, W, H, S); }
 });
 
 Object.assign(BurnsOW, {
@@ -29963,6 +30335,7 @@ BurnsOW.spawnThief = function (g) {
 BurnsOW.raceTalk = function (g, a) {
   const R = BURNS_OW.state.race;
   if (R && R.on) { g.say(a, ['GO GO GO! Follow the gates!']); return; }
+  BurnsRetry.warmCar(BURNS_OW.state.raceCar);
   g.say(a, ['Wanna race the art car around the Man?', 'Every gate, under a minute forty. Hop in the green one and drive through the first gate!'], () => {
     if (g.missions.state('owRace') === 'available') { g.missions.start('owRace'); g.missions.track('owRace'); }
     BURNS_OW.state.race = { on: true, next: 0, t: 0, started: false };
@@ -29984,7 +30357,7 @@ BurnsOW.boutTalk = function (g, a) {
 };
 BurnsOW.bungeeOn = g => typeof BW11Dome !== 'undefined' && BW11Dome.active && BW11Dome.g === g;
 BurnsOW.bungeeGame = () => typeof BW11Dome !== 'undefined' ? BW11Dome : null;   // (tests and tools)
-BurnsOW.bungee = function (g, auntie) {
+BurnsOW.bungee = function (g, auntie, rematch) {
   if (typeof BW11Dome === 'undefined' || typeof BW11 === 'undefined' || !BW11.after || !BW11.tick || !BW11.beam) return false;
   const S = BURNS_OW.state, T = S.camps.find(c => c.kind === 'thunderdome');
   if (!T || !T.spots || !T.spots.arena || !T.spots.apex) return false;
@@ -30001,11 +30374,13 @@ BurnsOW.bungee = function (g, auntie) {
     if (BW11.state && BW11.state.cityBout) BW11.state.cityBout = false;
   };
   const dx = en.x - c.x, dz = en.z - c.z, dl = Math.hypot(dx, dz) || 1;
-  g.cutscene([
+  const enter = g2 => g2.player.teleport(c.x - 3.2, c.y, c.z + 1.5, Math.PI / 2);
+  const intro = [
     { cam: { x: c.x + dx / dl * (R - 1.5) + 3, y: c.y + 4.5, z: c.z + dz / dl * (R - 1.5), tx: c.x, ty: c.y + 3.2, tz: c.z, fov: 0.95 } },
-    { do: g2 => { burnsSfx('crowd_cheer'); g2.player.teleport(c.x - 3.2, c.y, c.z + 1.5, Math.PI / 2); } },
+    { do: g2 => { burnsSfx('crowd_cheer'); enter(g2); } },
     { say: [mc || 'THE MC', ['TWO BURNERS ENTER! ONE BURNER LEAVES SLIGHTLY MORE BONKED!', `In this corner: ${champ ? champ.def.name : 'THE CHAMPION'}! In the other: some guy named BRADY!`]] }
-  ], g2 => {
+  ];
+  const fight = g2 => {
     BW11Dome.start(g2, { x: c.x, z: c.z, R, champ, name: champ ? champ.def.name : 'THE DOME CHAMPION', crowd: (T.spectators || []).map(act).filter(x => x && !x.removed),
       onWin(g3) {
         back(); BurnsSave.flag(BURNS_OW.ID, 'domeWins', (BurnsSave.flag(BURNS_OW.ID, 'domeWins') | 0) + 1);
@@ -30014,9 +30389,14 @@ BurnsOW.bungee = function (g, auntie) {
         else { g3.glow += 10; g3.toast('+10 GLOW · DOME CHAMPION AGAIN'); }
         if (mc) mc.say('WE HAVE A NEW DOME CHAMPION!', 3);
       },
-      onLose(g3) { back(); g3.say(auntie || mc || 'AUNTIE THUNDER', ['BONKED OUT, sweetie! The dome has spoken.', 'Talk to me when you want a rematch. Stretch first.']); }
+      onLose(g3) {
+        back();
+        BurnsRetry.offer(g3,'Thunderdome','Bonked out! First to three wins.',()=>BurnsOW.bungee(g3,auntie,true));
+      }
     });
-  });
+  };
+  if (rematch) { enter(g); fight(g); }
+  else g.cutscene(intro,fight);
   return true;
 };
 BurnsOW.updateGames = function (g, dt) {
@@ -30027,21 +30407,22 @@ BurnsOW.updateGames = function (g, dt) {
   if (R && R.on) {
     const G = S.gates[R.next], inCar = p.vehicle && p.vehicle.kind === 'car';
     if (R.started) R.t += dt;
-    if (G && inCar && Math.hypot(p.x - G.x, p.z - G.z) < 10) {
+    if (inCar) R.car = p.vehicle;
+    if (R.t > 100) BurnsRetry.race(g,R,'Time up! Beat 1:40 through all ten gates.');
+    else if (G && inCar && Math.hypot(p.x - G.x, p.z - G.z) < 10) {
       if (!R.started) { R.started = true; R.t = 0; burnsSfx('select'); g.toast('GO!'); }
       else burnsSfx('pick', { vol: 0.6 });
-      R.next++;
+      R.next++; g.navTT = 0;
       if (R.next >= S.gates.length) {   // back at the first gate: finish
         R.on = false; const best = BurnsSave.flag(O.ID, 'raceBest'), t = Math.round(R.t * 10) / 10;
         if (!best || t < best) BurnsSave.flag(O.ID, 'raceBest', t);
-        g.banner(t <= 100 ? 'FINISH!' : 'TOO SLOW', `${t.toFixed(1)} s${best ? ' (best ' + Math.min(best, t).toFixed(1) + ' s)' : ''}`, { col: t <= 100 ? '#7aff5a' : '#ff9a2a' });
-        if (t <= 100 && g.missions.state('owRace') === 'active') g.missions.complete('owRace', { x: p.x, y: p.y + 2, z: p.z });
-        else if (t <= 100) { g.glow += 5; g.toast('+5 GLOW'); }
+        g.banner(!best || t < best ? 'PERSONAL BEST!' : 'FINISH!', t.toFixed(1)+' s'+(best ? ' (best '+Math.min(best,t).toFixed(1)+' s)' : ''), { col:'#7aff5a' });
+        if (g.missions.state('owRace') === 'active') g.missions.complete('owRace', { x: p.x, y: p.y + 2, z: p.z });
+        else { g.glow += 5; g.toast('+5 GLOW'); }
       }
     }
-    // out of the car for a while, or wandered off before the start: the race is off
     R.out = inCar ? 0 : (R.out || 0) + dt;
-    if ((R.started && (R.t > 240 || R.out > 8)) || (!R.started && R.out > 60)) { R.on = false; g.toast('RACE OVER: talk to Rae to try again'); }
+    if (R.on && R.out > (R.started ? 8 : 60)) BurnsRetry.race(g,R,'Out of the car. Get back on the grid!');
   }
   // Thunderdome bout (defeated challengers bow out after a moment)
   const B = S.bout;
@@ -30065,8 +30446,16 @@ BurnsOW.updateGames = function (g, dt) {
 BurnsOW.drawGamesHUD = function (ctx, g, W, H, S) {
   const O = BURNS_OW, R = O.state.race, B = O.state.bout;
   if (R && R.on) {
-    BurnsUI.text(ctx, R.started ? `${R.t.toFixed(1)} s` : 'DRIVE THROUGH THE FIRST GATE', W / 2, (g.topStack || 60) + 18, R.started ? 22 : 13, '#7aff5a', { glow: '#2a8a4a' });
-    BurnsUI.text(ctx, `GATE ${Math.min(R.next + 1, O.state.gates.length)}/${O.state.gates.length}`, W / 2, (g.topStack || 60) + 40, 11, '#ffffff', { ui: true });
+    // Keep the clock and gate count together below mount and pickup tips.
+    const driving = g.player.vehicle?.kind === 'car';
+    const clock = Math.max(0,100-R.t).toFixed(1)+'s';
+    const progress = 'GATE '+Math.min(R.next+1,O.state.gates.length)+'/'+O.state.gates.length;
+    const text = !driving ? 'GET IN THE CAR'+(R.started?'  ·  '+clock:'') :
+      R.started ? progress+'   ·   '+clock+' LEFT' : 'DRIVE THROUGH GATE 1';
+    const y = (g.topStack || 60) + g.toasts.length*28 + 6;
+    const w = Math.min(224,W-140), col = R.t > 85 ? '#ffd84a' : '#92ff80';
+    BurnsUI.pill(ctx,(W-w)/2,y,w,30,'rgba(10,6,24,.88)',col);
+    BurnsUI.text(ctx,text,W/2,y+15,BurnsUI.fitSize(ctx,text,13,w-16,true),col,{ui:true,stroke:false});
   }
   if (B && B.on) BurnsUI.text(ctx, `THUNDERDOME  ROUND ${Math.min(3, B.round + 1)}/3`, W / 2, (g.topStack || 60) + 18, 15, '#ffb060', { glow: '#ff5a1a' });
   if (BurnsOW.bungeeOn(g)) BW11Dome.hud(ctx, g, g.lastFdt || 0.016);
@@ -38381,12 +38770,17 @@ BW17C.onAir = function (g, a, rm) {
     { do: g2 => { rm.data.sighted = true; g2.banner('GERALD SIGHTED!', 'Ice Ice Playa (2:25), on the counter', { col: '#d8b45a' }); rm.def.marker = { x: L.ice.window[0], z: L.ice.window[1] }; } }
   ]);
 };
+BW17C.giveIce = function (g,m) {
+  BurnsRetry.remember(g,m);
+  if (!g.pack.has('w17ice')) g.pack.add('w17ice');
+  g.player.hold('icebag'); m.data.melt = 45; m.data.marker = 'w17c_biscuit'; m.def.marker = { x: BW17C.L.biscuit[0], z: BW17C.L.biscuit[1] };
+  g.banner('GOT ICE!', 'Back to Biscuit at the Deep End before it melts!', { col: '#9adcff' });
+};
 BW17C.talkIvy = function (g, a) {
   const m = g.missions.get('w17c_ice');
   if (m && m.state === 'active' && !g.pack.has('w17ice')) {
     g.say(a, ['Ice is the one thing you can buy out here. Cash only. No chit-chat.', '...It\'s for an overheating furry? Oh my god. Take it. TAKE IT. RUN.'], () => {
-      g.pack.add('w17ice'); g.player.hold('icebag'); m.data.melt = 45; m.data.marker = 'w17c_biscuit'; m.def.marker = { x: BW17C.L.biscuit[0], z: BW17C.L.biscuit[1] };
-      g.banner('GOT ICE!', 'Back to Biscuit at the Deep End before it melts!', { col: '#9adcff' });
+      BW17C.giveIce(g,m);
     }); return;
   }
   g.say(a, ['Ice. Cash. Next.']);
