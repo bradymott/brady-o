@@ -1,5 +1,5 @@
 // service worker: makes the game load instantly and work offline
-const CACHE = 'app-world-82d43dfe81';
+const CACHE = 'app-world-0c6fc71f13';
 const SHELL = ["./","./index.html","./manifest.webmanifest","./icon-180.png","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./icon-32.png"];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -10,18 +10,23 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  if (req.mode === 'navigate') {
-    // newest version when online, cached copy when offline
-    e.respondWith(fetch(req).then(res => {
-      const copy = res.clone();
-      caches.open(CACHE).then(c => c.put('./index.html', copy));
-      return res;
-    }).catch(() => caches.match('./index.html')));
-    return;
-  }
-  if (req.url.includes('/sprites/')) {
-    // sprite atlases: cached the first time a level asks for them (they are big, and most are never needed at once)
-    e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => { if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); } return res; })));
+  if (req.mode === 'navigate' || req.url.includes('/sprites/')) {
+    const page = req.mode === 'navigate', key = page ? './index.html' : req;
+    const result = caches.open(CACHE).then(async cache => {
+      const cached = await cache.match(key);
+      if (!page && cached) return { response: cached };
+      try {
+        const response = await fetch(req, { cache: 'no-cache' });
+        if (!response.ok) return { response: cached || response };
+        const writing = cache.put(key, response.clone()).catch(() => {});
+        return { response, writing };
+      } catch (error) {
+        if (cached) return { response: cached };
+        throw error;
+      }
+    });
+    e.respondWith(result.then(r => r.response));
+    e.waitUntil(result.then(r => r.writing, () => {}));
     return;
   }
   e.respondWith(caches.match(req).then(hit => hit || fetch(req)));
