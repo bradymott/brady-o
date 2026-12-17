@@ -4023,12 +4023,15 @@ void main(){
     // brightest band passes about every 4 s, so nothing flashes); the red heart beats about once a second.
     // By day (uExp.z ~ 0) they are unlit glass and red paint. Hurt turns the neon red.
     float nt = smoothstep(0.15, 0.6, uExp.z), d = length(vW - uRain.xyz) * uRain.w;
-    if (vC.g > 0.9 && vC.b > 0.9) {
+    bool screen = e < 0.68; // only the lantern diffuser uses the band (0.5,0.68)
+    if (screen || (vC.g > 0.9 && vC.b > 0.9)) {
       vec3 hue = 0.18 + 0.82 * (0.5 + 0.5 * cos(6.2832 * (fract(d * 0.11 - uTime * 0.07) + vec3(0.0, 0.3333, 0.6667))));
       float wave = 0.62 + 0.38 * smoothstep(-0.3, 0.9, sin(d * 0.8 - uTime * 1.5)), breathe = 0.88 + 0.12 * sin(uTime * 0.6);
       vec3 nc = mix(hue * wave * breathe, vec3(1.0, 0.1, 0.12) * (0.75 + 0.25 * wave), uRainK.x) * (1.0 - 0.85 * uRainK.y) * (1.0 - burnL);   // the neon dies as the fire takes him
       float tube = step(0.95, e);
-      alb = mix(mix(bLin(vec3(0.86, 0.74, 0.6)), bLin(vec3(0.5, 0.53, 0.58)), tube), bLin(nc) * mix(0.5, 1.0, tube), nt);
+      // The cloth screens (0.62) diffuse daylight. Keep the painted trim and glass tubes distinct.
+      vec3 panel = screen ? vC.rgb : vec3(0.86, 0.74, 0.6);
+      alb = mix(mix(bLin(panel), bLin(vec3(0.5, 0.53, 0.58)), tube), bLin(nc) * mix(0.5, 1.0, tube), nt);
       e = nt;
     } else if (vC.r > 0.9 && vC.g < 0.4) {
       float beat = pow(max(0.0, sin(uTime * 5.65)), 8.0);
@@ -8496,7 +8499,15 @@ const BURNS_ATLAS = {
       case 'token': {
         const g = x.createRadialGradient(-12, -14, 4, 0, 0, 50); g.addColorStop(0, '#fff2a0'); g.addColorStop(0.6, '#ffb020'); g.addColorStop(1, '#c86a10');
         x.fillStyle = g; x.beginPath(); x.arc(0, 0, 48, 0, TAU); x.fill(); x.strokeStyle = '#8a4a08'; x.lineWidth = 5; x.stroke();
-        // stylised effigy-with-flame emblem (a generic figure, arms up)
+        // Stamp the story-card silhouette on the adventure token.
+        if (typeof BURNS_MAN_ART !== 'undefined') {
+          const a=BURNS_MAN_ART;
+          x.save(); x.translate(0,-36); x.scale(.072,.072);
+          x.fillStyle=x.strokeStyle='#8a3a08'; x.lineWidth=27;
+          x.stroke(new Path2D(a.joints)); x.fill(new Path2D(a.limbs+' '+a.torso+' '+a.face));
+          x.restore(); break;
+        }
+        // Shared atlas fallback for Kart.
         x.fillStyle = '#8a3a08'; x.beginPath(); x.moveTo(0, -30); x.lineTo(8, -18); x.lineTo(0, -8); x.lineTo(-8, -18); x.closePath(); x.fill();
         x.lineWidth = 6; x.strokeStyle = '#8a3a08'; x.beginPath(); x.moveTo(0, -8); x.lineTo(0, 16); x.moveTo(0, 16); x.lineTo(-12, 34); x.moveTo(0, 16); x.lineTo(12, 34); x.moveTo(-22, -26); x.lineTo(-8, -2); x.lineTo(8, -2); x.lineTo(22, -26); x.stroke();
         break;
@@ -12123,11 +12134,10 @@ const BurnsProps = {
   }
 };
 
-/* ---------------- the Man (boss model; original design) ----------------
-   The classic lattice "stick man" that stands at the centre of the city: a tall, slender figure of open timber truss
-   work (legs apart, a narrow waist under broad shoulders, long arms, a faceted lantern head), outlined in neon tubes,
-   with a glowing heart in his chest (he is very much in love). Built on the shared 16-bone layout so BurnsChar drives
-   it (city landmark, the bosses, Art Cart's driver and landmark all use this one model). Height ~13m.
+/* ---------------- the Man ----------------
+   The adventure uses the 2014 slatted figure, with the same joinery fitted
+   to either the standing or fighting skeleton. Kart keeps its open trusses.
+   All variants use the shared 16-bone layout. Height ~13 m before scaling.
    Night neon: the tubes are white emissive vertices and the heart is red; the skinned shader turns them into a
    rainbow that travels outward from the heart in slow waves, with a gentle heartbeat (geo.rainbow, R.skin, uRain).
    By day the tubes are unlit glass and the heart is painted red. */
@@ -12194,6 +12204,81 @@ const BurnsManModel = {
       m.pop();
     }
     m.shine(0).emissive(0);
+  },
+  rest(P) {
+    P.r[BURNS_BONES.UARM_L*3+2] = 0.37;
+    P.r[BURNS_BONES.UARM_R*3+2] = -0.37;
+  },
+  // Front elevation in 200 units from shoulder to rafter tips. The cheek
+  // corners are nearly half the spread of the eaves. Only the front and
+  // back have a grille; the two flanks are uninterrupted diffuser cloth.
+  lantern(m, height, far = false) {
+    const timber = {uv:BURNS_ATLAS.pattern('wood'), uvFaces:'all'};
+    const rail = (a,b,w,d,c) => { m.color(c,0); m.beam(...a,...b,w,d,timber); };
+    const cheek=35, eave=72, chinY=30, cheekY=59, eaveY=168, peakY=191, depth=43;
+    const widthAt = y => y < cheekY ? cheek*(y-chinY)/(cheekY-chinY)
+      : y < eaveY ? lerp(cheek,eave,(y-cheekY)/(eaveY-cheekY)) : eave*(peakY-y)/(peakY-eaveY);
+    const inside = [0,106,0];
+    function screen(p, front = false) {
+      m.color('#fff7e8',0.62);
+      if (front && !far) {
+        // Shade the cloth along the frame, without a new material or texture.
+        const inset = p.map(([x,y,z])=>[x*.86,lerp(y,111,.14),z]);
+        m.grid(p.length,2,true,(i,j,q)=>{
+          q.p = j ? inset[i] : p[i]; q.n = [0,0,1];
+          if (!j) q.col = [200,175,145];
+        });
+        m.poly(inset);
+      } else m.poly(p,null,inside);
+      if (!far) m.poly(p.slice().reverse());
+    }
+    m.push(); m.setBone(BURNS_BONES.HEAD); m.shine(0);
+    m.tf(0,0,0,0,0,0,height/200);
+    rail([0,-12,0],[0,86,0],15,16,'#b68452');
+    rail([0,chinY,-depth],[0,chinY,depth],9,9,'#a66e3d');
+    if (!far) {
+      rail([-cheek,cheekY,0],[cheek,cheekY,0],6,8,'#af7843');
+      rail([0,cheekY,4-depth],[0,cheekY,depth-4],6,8,'#b5834d');
+      rail([-eave,eaveY,-depth],[eave,eaveY,depth],4,5,'#d4a168');
+      rail([eave,eaveY,-depth],[-eave,eaveY,depth],4,5,'#c59559');
+    }
+    for (let f=0;f<2;f++) {
+      m.push(); m.rotY(f*Math.PI);
+      const p=(x,y,d=0)=>[x,y,depth+d];
+      screen([p(0,chinY),p(cheek,cheekY),p(eave,eaveY),p(0,peakY),p(-eave,eaveY),p(-cheek,cheekY)],true);
+      screen([p(cheek,cheekY),[cheek,cheekY,-depth],[eave,eaveY,-depth],p(eave,eaveY)]);
+      screen([p(0,chinY),[0,chinY,-depth],[cheek,cheekY,-depth],p(cheek,cheekY)]);
+      // Projecting timber ends cross at both the ridge and the neck.
+      for (const s of [-1,1]) {
+        rail(p(s*cheek,cheekY),p(s*78,186),5,6,'#cb975e');
+        rail(p(s*cheek,cheekY),p(-s*19,14),6,6,'#d5a56b');
+        rail(p(s*eave,eaveY),p(-s*20,197.4),4.4,5,'#ca9259');
+        if (!far) {
+          m.color('#624333',0);
+          m.box(s*cheek,cheekY+2,depth,7,8,7);
+          m.box(s*eave,eaveY,depth,6,6,7);
+        }
+      }
+      rail([cheek,cheekY,-depth],p(cheek,cheekY),5,5,'#a77343');
+      rail([eave,eaveY,-depth],p(eave,eaveY),4,5,'#be8753');
+      // Flush battens stay parallel, ending against the perimeter timbers.
+      // Thin strips instead of boxes keep them cheap in the shadow pass.
+      m.color('#a7784f',0);
+      for (let y=49;y<180;y+=(far ? 32 : 10.67)) {
+        const x=widthAt(y), w=far?1.8:0.80;
+        m.poly([p(-x,y-w,1),p(x,y-w,1),p(x,y+w,1),p(-x,y+w,1)]);
+      }
+      m.color('#ac7441',0);
+      const count=far?0:2;
+      for (let i=-count;i<=count;i++) {
+        const x=i*24, u=Math.abs(x), w=far?1.5:0.72;
+        const lo=u<cheek ? lerp(chinY,cheekY,u/cheek) : lerp(cheekY,eaveY,(u-cheek)/(eave-cheek));
+        const hi=lerp(peakY,eaveY,u/eave);
+        m.poly([p(x-w,lo,1.6),p(x+w,lo,1.6),p(x+w,hi,1.6),p(x-w,hi,1.6)]);
+      }
+      m.pop();
+    }
+    m.pop();
   },
   // Measured from the supplied 2014 elevation. 496 drawing units from foot
   // to crown, hip at 280, shoulder at 406. Keep the fight's joint locations.
@@ -12273,26 +12358,15 @@ const BurnsManModel = {
       staves([[0,tip+0.22,0.19],[0,tip*0.54,0.26],[0,0,0.334]],22,1);
       beam([0,tip+0.4,0],[0,tip,0],0.17,0.16,'#a57449');
     }
-    m.setBone(B.HEAD);
-    beam([0,-0.12,0],[0,0.68,0],0.16,0.18,'#a37346');
-    // The lantern has four flat screens and an open top, not a solid gem.
-    const k = combat ? 1.25 : 1;
-    for (let f=0;f<4;f++) {
-      m.push(); m.tf(0,0,0,f*Math.PI/2);
-      const pt=(u,t)=>{const r=0.16+t*0.73; return [r*u,(0.42+1.64*t)*k,r];};
-      m.color('#fffaf1',0.76);
-      m.grid(2,2,false,(i,j,q)=>{q.p=pt(2*i-1,j); q.n=[0,-0.44,1];});
-      for (let j=0;j<=12;j++) beam(pt(-1,j/12),pt(1,j/12),0.023,0.036,'#764728');
-      for (let j=1;j<6;j++) beam(pt(j/3-1,0),pt(j/3-1,1),0.022,0.034,'#79502c');
-      beam(pt(1,-0.15),pt(1,1.11),0.065,0.065,'#956237');
-      for (const s of [-1,1]) beam(pt(s,1),[-s*0.22,2.3*k,0.89],0.054,0.07,'#a47140');
-      m.pop();
-    }
+    this.lantern(m,combat ? 2.85 : 2.33,far);
     const geo=m.geo();
     geo.rainbow={bone:B.CHEST,at:[0,h*0.56,0.8],detail:true};
     return this[key]={geo,nb:BURNS_NB,body,headY:11.9,height:13,man:true};
   },
+  // Every adventure appearance uses the slatted figure. The Kart driver
+  // and racing arenas keep their original truss proportions and tubes.
   build(o) {
+    if (typeof BRADY_APP === 'undefined' || BRADY_APP !== 'kart') return this.landmark(true);
     if (this.cache && !o) return this.cache;
     o = o || {};
     const m = new BurnsMesh(16384), B = BURNS_BONES;
@@ -14182,7 +14256,7 @@ class BurnsPickups {
 class BurnsManBoss {
   constructor(g, cfg) {
     this.g = g; this.cfg = Object.assign({ hp: 6, scale: 0.8, attacks: ['stomp', 'swipe', 'flash'], stun: 5, combo: 3, holdChinka: true, name: 'THE MAN', title: 'Lovesick Effigy' }, cfg);
-    this.model = cfg.landmark ? BurnsManModel.landmark(true) : BurnsManModel.build();
+    this.model = BurnsManModel.build();
     this.ch = new BurnsChar(this.model); this.ch.rim = 0.2;
     this.x = cfg.x; this.z = cfg.z; this.y = cfg.y || 0; this.yaw = cfg.yaw || 0; this.scale = this.cfg.scale;
     this.hp = this.cfg.hp; this.maxHp = this.hp;
@@ -14207,6 +14281,12 @@ class BurnsManBoss {
     S(B.UARM_L, -0.25, 0, 2.55 + sw * 0.06); S(B.FARM_L, 0, 0, 0.25); S(B.UARM_R, -0.25, 0, -2.55 - sw * 0.06); S(B.FARM_R, 0, 0, -0.25);
     S(B.CHEST, 0.02, sw * 0.05, sw * 0.03); S(B.HEAD, -0.05, sw * 0.12, -sw * 0.08); P.y = 0;
     if (this.chinka) { S(B.UARM_L, -0.6, 0, 1.9); S(B.FARM_L, -0.9, 0, 0.3); }
+    // First reveal before the grab. The hands are free and the figure is
+    // still recognisable in silhouette. Live attack and carry poses are unchanged.
+    if (!this.active && this.showChinka === false && (st === 'walk' || st === 'idle')) {
+      S(B.UARM_L,0); S(B.UARM_R,0); S(B.FARM_L,0); S(B.FARM_R,0);
+      BurnsManModel.rest(P);
+    }
     if (st === 'stomp') {
       const lift = u < 0.9 ? easeOut(u / 0.9) : u < 1.05 ? 1 - (u - 0.9) / 0.15 : 0;
       S(B.THIGH_R, -1.1 * lift); S(B.SHIN_R, 1.3 * lift); S(B.CHEST, 0.05 - 0.15 * lift); S(B.HIPS, 0, 0, 0.08 * lift);
@@ -14242,7 +14322,8 @@ class BurnsManBoss {
       if (st === 'flee') { S(B.UARM_L, -0.6, 0, 1.9); S(B.UARM_R, -0.9, 0, -2.8); S(B.CHEST, 0.3); P.face = 2; }
     } else if (st === 'grab') {
       const k = clamp(u / 0.8, 0, 1), back = clamp((u - 1.2) / 0.8, 0, 1), r = k * (1 - back);
-      S(B.CHEST, 0.9 * r); S(B.HEAD, 0.4 * r); S(B.UARM_L, lerp(-0.25, -1.3, r), 0, lerp(2.55, 0.3, r)); S(B.FARM_L, -0.4 * r, 0, 0);
+      S(B.CHEST, 0.9 * r); S(B.HEAD, 0.4 * r); S(B.UARM_L, lerp(-0.25, -1.3, r), 0, lerp(lerp(0.37,2.55,back), 0.3, r)); S(B.FARM_L, -0.4 * r, 0, 0);
+      S(B.UARM_R, -0.25*k, 0, lerp(-0.37,-2.55,k)); S(B.FARM_R,0,0,-0.25*k);
       S(B.THIGH_L, -0.7 * r); S(B.SHIN_L, 1.2 * r); S(B.THIGH_R, -0.7 * r); S(B.SHIN_R, 1.2 * r); P.y = -1.6 * r;
     } else if (st === 'defeated') {
       const k = clamp(u / 1.2, 0, 1);
@@ -14377,7 +14458,7 @@ class BurnsManBoss {
       R.bbs.bb(h[0], h[1], h[2], 9 * this.scale * glow, 9 * this.scale * glow, S.glow, [1, 0.55, 0.85], 0.55 * lit, true);
       const fw = this.ch.bonePoint(BURNS_BONES.HEAD, 0, 1.9, 1.2);
       // Keep the pink target during the fight. Outside combat let the lantern show.
-      if (!this.cfg.landmark || this.active || this.st === 'hurt' || this.st === 'stunned') R.bbs.bb(fw[0], fw[1], fw[2], 1.7 * this.scale, 1.7 * this.scale, S.heart, this.st === 'stunned' || this.st === 'hurt' ? [1, 0.25, 0.25] : [1, 0.35, 0.75], 0.95 * lit, true);
+      if (this.active || this.st === 'hurt' || this.st === 'stunned') R.bbs.bb(fw[0], fw[1], fw[2], 1.7 * this.scale, 1.7 * this.scale, S.heart, this.st === 'stunned' || this.st === 'hurt' ? [1, 0.25, 0.25] : [1, 0.35, 0.75], 0.95 * lit, true);
       const heart = this.ch.bonePoint(BURNS_BONES.CHEST, 0, 2.5, 0.4);
       R.bbs.bb(heart[0], heart[1], heart[2], 6 * this.scale, 6 * this.scale, S.glow, [1, 0.3, 0.6], (0.5 + Math.sin(this.t * 6) * 0.2) * lit, true);
     }
@@ -17469,6 +17550,33 @@ window.BRADY_BURNS = Object.assign(window.BRADY_BURNS || {}, {
   }
 });
 
+/* ---- 40_burns_k_art.js ---- */
+// Shared elevation for canvas story cards, navigation and the SVG app icon.
+// 1000 units from the tips of the crossed rafters to the ground. Path data
+// stays independent of the DOM so the icon builder can use the same drawing.
+const BURNS_MAN_ART = (() => {
+  const face = 'M0 11 L67 33 33 132 0 159 -33 132 -67 33Z';
+  const frame = 'M-85 27L19 5 M85 27L-19 5 M-73 16L-33 132 17 173 M73 16L33 132 -17 173';
+  const torso = 'M-114 188 Q-74 282 -93 431 L93 431 Q74 282 114 188Z';
+  const limbs = [
+    'M-88 422 Q-150 686 -219 987 L-176 998 Q-81 739 0 452 Q81 739 176 998 L219 987 Q150 686 88 422Z',
+    'M-139 229 Q-198 351 -238 501 L-209 512 Q-145 380 -99 243Z',
+    'M139 229 Q198 351 238 501 L209 512 Q145 380 99 243Z'
+  ].join(' ');
+  const joints = 'M0 147V189 M-138 190H138 M-124 425H124 M-93 127L-127 247 M93 127L127 247 M-222 493L-230 523 M222 493L230 523';
+  const ports = Array.from({length:5},(_,i)=>'M-15 '+(219+i*41)+' l15 -9 15 9 v25 h-30Z').join(' ');
+  const grid = [];
+  for (let i=0;i<13;i++) grid.push('M-68 '+(25+i*10)+'h136');
+  for (let i=-2;i<=2;i++) grid.push('M'+(i*22)+' 8v155');
+  const boards = [];
+  for (let j=-9;j<=9;j++) boards.push('M'+j*12+' 188 Q'+j*8+' 285 '+j*10+' 435');
+  for (const s of [-1,1]) {
+    for (let j=-6;j<=6;j++) boards.push('M'+s*(46+j*7)+' 431 Q'+s*(118+j*6)+' 716 '+s*(197+j*3.5)+' 1000');
+    for (let j=-3;j<=3;j++) boards.push('M'+s*(118+j*6)+' 231 L'+s*(224+j*4)+' 506');
+  }
+  return {face,frame,torso,limbs,joints,ports,grid:grid.join(' '),boards:boards.join(' ')};
+})();
+
 /* ---- 40_burns_k_hub.js ---- */
 /* ============================================================
    BRADY GOES TO BURNING MAN — hub: a stylized 2D playa map of the ten worlds,
@@ -17476,24 +17584,37 @@ window.BRADY_BURNS = Object.assign(window.BRADY_BURNS || {}, {
    Entry point for the title menu: new BurnsHubScene()
    ============================================================ */
 
-// a generic wooden effigy with raised arms + glowing diamond head (2D, for story panels)
+// The same slatted Man as the app icon. Build the paths once per session.
+let burnsManPaths;
 function burnsDrawMan2D(ctx, x, y, s, t, heart) {
-  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
-  const wood = '#3a1a1a', neon = '#38f2ff';
-  ctx.strokeStyle = wood; ctx.lineCap = 'round'; ctx.lineWidth = 7;
-  ctx.beginPath(); ctx.moveTo(-14, 0); ctx.lineTo(-8, -62); ctx.moveTo(14, 0); ctx.lineTo(8, -62); ctx.stroke();
-  ctx.lineWidth = 9; ctx.beginPath(); ctx.moveTo(-10, -62); ctx.lineTo(-13, -112); ctx.lineTo(13, -112); ctx.lineTo(10, -62); ctx.closePath(); ctx.fillStyle = wood; ctx.fill(); ctx.stroke();
-  ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(-14, -108); ctx.lineTo(-38, -146); ctx.lineTo(-44, -176); ctx.moveTo(14, -108); ctx.lineTo(38, -146); ctx.lineTo(44, -176); ctx.stroke();
-  // neon outline
-  ctx.save(); ctx.shadowColor = neon; ctx.shadowBlur = 10; ctx.strokeStyle = neon; ctx.lineWidth = 1.6;
-  ctx.beginPath(); ctx.moveTo(-15, 0); ctx.lineTo(-9, -62); ctx.lineTo(-14, -112); ctx.lineTo(-39, -147); ctx.lineTo(-45, -177); ctx.moveTo(15, 0); ctx.lineTo(9, -62); ctx.lineTo(14, -112); ctx.lineTo(39, -147); ctx.lineTo(45, -177); ctx.stroke(); ctx.restore();
-  // diamond head
-  const glow = 0.75 + 0.25 * Math.sin(t * 3);
-  ctx.save(); ctx.shadowColor = '#ff6ad0'; ctx.shadowBlur = 24 * glow; ctx.fillStyle = '#ffd0f0';
-  ctx.beginPath(); ctx.moveTo(0, -150); ctx.lineTo(13, -128); ctx.lineTo(0, -112); ctx.lineTo(-13, -128); ctx.closePath(); ctx.fill(); ctx.restore();
-  if (heart) { ctx.save(); ctx.shadowColor = '#ff4fa8'; ctx.shadowBlur = 16; ctx.fillStyle = '#ff4fa8'; const hs = 1 + Math.sin(t * 6) * 0.08; ctx.translate(0, -90); ctx.scale(hs, hs); ctx.beginPath(); ctx.moveTo(0, 8); ctx.bezierCurveTo(-12, -2, -6, -12, 0, -5); ctx.bezierCurveTo(6, -12, 12, -2, 0, 8); ctx.fill(); ctx.restore(); }
+  if (!burnsManPaths) {
+    burnsManPaths = {};
+    for (const key of Object.keys(BURNS_MAN_ART)) burnsManPaths[key] = new Path2D(BURNS_MAN_ART[key]);
+    burnsManPaths.body = new Path2D(BURNS_MAN_ART.limbs+' '+BURNS_MAN_ART.torso);
+  }
+  const M=burnsManPaths, full=s>0.25;
+  ctx.save(); ctx.translate(x,y); ctx.scale(s*.17,s*.17); ctx.translate(0,-1000);
+  ctx.lineJoin='round';
+  ctx.lineWidth=18; ctx.strokeStyle='#6c3222'; ctx.stroke(M.joints);
+  const light=ctx.createLinearGradient(-112,0,112,0);
+  light.addColorStop(0,'#8f3821'); light.addColorStop(.42,'#ffdb92'); light.addColorStop(1,'#bd5a2a');
+  ctx.fillStyle=light; ctx.strokeStyle='#421928'; ctx.lineWidth=full?8:16;
+  ctx.stroke(M.limbs); ctx.fill(M.limbs); ctx.stroke(M.torso); ctx.fill(M.torso);
+  if (full) {
+    ctx.save(); ctx.clip(M.body); ctx.lineWidth=4; ctx.strokeStyle='#6e341c88'; ctx.stroke(M.boards); ctx.restore();
+    ctx.fillStyle='#4a1826'; ctx.fill(M.ports);
+  }
+  ctx.save(); ctx.shadowColor='#ffae4b'; ctx.shadowBlur=6+Math.sin(t*3)*2;
+  ctx.fillStyle='#fff5cb'; ctx.fill(M.face); ctx.restore();
+  ctx.strokeStyle='#723620'; ctx.lineWidth=full?7:12; ctx.stroke(M.face); ctx.stroke(M.frame);
+  if (heart && full) {
+    ctx.save(); ctx.fillStyle='#ff6385'; ctx.shadowColor='#ff2070'; ctx.shadowBlur=6;
+    ctx.beginPath(); ctx.arc(0,307,12+Math.sin(t*5.65)*2,0,TAU); ctx.fill(); ctx.restore();
+  }
+  if (full) { ctx.clip(M.face); ctx.lineWidth=2.5; ctx.stroke(M.grid); }
   ctx.restore();
 }
+
 function burnsStoryBG(ctx, W, H, t, top, bot) {
   const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, top || '#140a2a'); g.addColorStop(0.62, bot || '#c8603a'); g.addColorStop(0.64, '#5a3030'); g.addColorStop(1, '#2a1418');
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
@@ -17791,11 +17912,18 @@ BurnsWorlds.register({
     // an art car cruising a loop, a couple of bikes rolling by
     { const o = { x: -10, z: -40, yaw: 1.2, drivable: false, path: [[-10, -40], [30, -70], [40, -130], [-10, -150], [-50, -100], [-40, -50]], pathSpeed: 2.6, label: 'ART CAR' };
       if (typeof BurnsArtCars !== 'undefined') BurnsArtCars.vehicle(api, 'bass_valentine', o); else api.artCar(o); }   // Super Art Kart's heart car (41_burns_artcars.js)
-    // the Man, glowing out at the centre of the city
-    const man = new BurnsManBoss(g, { x: 0, z: -230, yaw: 0, scale: 0.95, hp: 3, holdChinka: false, name: 'THE MAN', attacks: ['stomp'] });
-    g.addBoss(man); S.man = man;
-    api.light(0, -230, 30, '#38f2ff', 0.5);
+    // Frame the standing landmark between the title and the menu buttons.
+    // The title has no opponent, combat reticle or colliders.
+    const man = S.man = new BurnsChar(BurnsManModel.landmark());
+    man.x = 30; man.z = -70; man.scale = 105*0.3048/13; man.poseFn = BurnsManModel.rest;
+    man.update(0); man.compute();
+    api.light(man.x, man.z, 30, '#38f2ff', 0.5);
   },
+  drawSkinned(g,R) {
+    const man = BURNS_APP.state.man;
+    R.skin(man.model.geo, man.bones, man.nb, null, 0, 0.15);
+  },
+  drawShadows(g,R) { g.def.drawSkinned(g,R); },
   onStart(g) {
     const p = g.player; p.locked = true; p.animOverride = 'sit'; p.ch.play('sit', null, true);
   }
@@ -17898,7 +18026,7 @@ class BurnsAppStart extends BurnsPlayScene {
     c.tx = lerp(A[3], B[3], e); c.ty = lerp(A[4], B[4], e); c.tz = lerp(A[5], B[5], e);
     const asp = Game.cssW / Game.cssH;
     c.fov = Math.max(lerp(A[6], B[6], e), 2 * Math.atan(Math.tan(lerp(A[6], B[6], e) * 1.15 / 2) / asp));
-    c.shift = 0; c.roll = 0;
+    c.shift = asp < 1 ? 0.12 : 0; c.roll = 0;
   }
   postFx(env) { const fx = super.postFx(env); fx.dof = { focus: Math.hypot(this.cam.tx - this.cam.x, this.cam.tz - this.cam.z) * 0.18 + 6, aperture: 0.6 }; return fx; }
   drawOverlay2D(ctx, fdt) {
@@ -17992,7 +18120,13 @@ class BurnsStoryScene {
     ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
     for (let i = 0; i < 46; i++) { const x = (i * 97.3 + 13) % W; ctx.fillStyle = BURNS_NEON[i % 7]; ctx.globalAlpha = 0.5 + 0.5 * Math.sin(t * 2 + i); ctx.fillRect(x, hy - 3 - (i % 5) * 2.5, 2, 2); }
     ctx.globalAlpha = 1;
-    if (this.man) burnsDrawMan2D(ctx, W * 0.5 + Math.sin(t * 0.05) * 12, hy - 2, Math.min(0.32, H / 1100), t, true);
+    const sideMan = this.man && W/H > 1.4;
+    if (this.man) {
+      // Leave a clear strip beside the caption in landscape. In portrait,
+      // lower the figure to the strip below the last line.
+      const scale = sideMan ? Math.min(.94,H/485) : Math.min(.58,H/1320);
+      burnsDrawMan2D(ctx, W*(sideMan ? .88 : .5) + Math.sin(t*.05)*12, hy-2, scale, t, true);
+    }
     if (this.cards[this.ci].rv) for (let i = 0; i < 5; i++) burnsRV2D(ctx, ((i * 170 + t * 22) % (W + 220)) - 110, hy + 8 + i * 2, 0.6 + i * 0.06, i === 2 ? '#ff7ac4' : ['#e8e0d0', '#f4f4f0', '#d8c8a8'][i % 3], true);
     // letterbox
     const lb = H * 0.1 * clamp(t / 0.6, 0, 1);
@@ -18008,7 +18142,7 @@ class BurnsStoryScene {
     ctx.restore();
     // the story line types itself out
     const k2 = clamp((t - 1.3) / 2.2, 0, 1), shown = this.line.slice(0, Math.floor(this.line.length * k2));
-    if (shown) BurnsUI.textLines(ctx, shown, W / 2, H * 0.47, 14, '#fff4ea', Math.min(W - 48, 560), 3, { ui: true });
+    if (shown) BurnsUI.textLines(ctx, shown, W / 2, H * 0.47, 14, '#fff4ea', Math.min(sideMan ? W*.62 : W-48, 560), 3, { ui: true });
     if (t > 1.4) BurnsUI.text(ctx, 'TAP TO CONTINUE', W / 2, H - lb - 18 + Math.sin(t * 4) * 2, 11, 'rgba(255,216,74,0.9)', { stroke: false });
     if (t < 0.5) { ctx.fillStyle = `rgba(0,0,0,${1 - t / 0.5})`; ctx.fillRect(0, 0, W, H); }
   }
@@ -30053,10 +30187,7 @@ Object.assign(BurnsOW, {
     const S = BURNS_OW.state; if (!S || !S.man) return;
     if (!S.manCh) { const m = BurnsManModel.landmark(false,true);
       S.manModel = m; S.manCh = new BurnsChar(m);
-      S.manCh.poseFn = P => {
-        P.r[BURNS_BONES.UARM_L*3+2]=0.37;
-        P.r[BURNS_BONES.UARM_R*3+2]=-0.37;
-      };
+      S.manCh.poseFn = BurnsManModel.rest;
      }
     const ch = S.manCh, M = S.man;
     if (S.poseFrame !== g.frameN) { S.poseFrame = g.frameN; ch.x = 0; ch.y = M.y; ch.z = 0; ch.yaw = 0; ch.scale = M.scale; ch.update(g.lastFdt || 0.016); ch.compute(); }
@@ -37610,17 +37741,22 @@ try { window.BRADY_BURNS_W17 = BW17; } catch (e) { /* no window */ }
       m.shine(0);
     }
   });
-  R.defineAcc('w17ManHead', (m, A) => { // a foam Man-head mask: a soft diamond with a neon outline
-    m.setBone(B.HEAD);
-    const cy = HD.cy + 0.02, cz = HD.cz + 0.01, H0 = -0.16, H1 = 0.56, W = 0.27;
-    m.color('#8a5a34').shine(0);
-    m.push(); m.tf(0, cy, cz); m.lathe([[0, H0], [W, 0.18], [0, H1]], { seg: 4 }); m.pop();
-    // neon outline along the four front edges + eyes
-    const pts = [[0, cy + H1, cz + 0.002], [-W * 1.0, cy + 0.18, cz], [0, cy + H0, cz + 0.002], [W * 1.0, cy + 0.18, cz]];
-    m.color('#38f2ff', 1);
-    for (let i = 0; i < 4; i++) { const a = pts[i], b = pts[(i + 1) % 4], f = 0.02; m.limb(a[0] * 0.98, a[1], a[2] + W * 0.55 * (1 - Math.abs(a[1] - cy - 0.18) / 0.4) + f, b[0] * 0.98, b[1], b[2] + W * 0.55 * (1 - Math.abs(b[1] - cy - 0.18) / 0.4) + f, 0.012, 0.012, { seg: 4 }); }
-    m.color('#ff4fd8', 1); for (const sx of [-1, 1]) m.ball(sx * 0.07, cy + 0.2, cz + W * 0.62, 0.028, { seg: 6, rings: 4 });
-    m.emissive(0);
+  R.defineAcc('w17ManHead', (m, A) => {
+    // The fan club made a foam copy of the lantern. Keep their pink eye holes.
+    m.push(); m.setBone(B.HEAD); m.tf(0,HD.cy+0.02,HD.cz+0.01);
+    const rim = [[0,-.16],[.14,-.04],[.28,.46],[0,.56],[-.28,.46],[-.14,-.04]];
+    m.color('#f8ca89',0).shine(0); m.extrude(rim,.36,{side:'#ac7546'});
+    m.color('#38f2ff',1);
+    for (let i=0;i<rim.length;i++) {
+      const a=rim[i], b=rim[(i+1)%rim.length];
+      m.beam(...a,.183,...b,.183,.018,.016);
+    }
+    m.color('#754529',0);
+    for (let i=0;i<5;i++) m.box(0,.02+i*.10,.182,.30+i*.054,.009,.004);
+    for (const x of [-.1,0,.1]) m.box(x,.205,.184,.008,.585,.004);
+    m.color('#ff4fd8',1);
+    for (const x of [-.07,.07]) m.ball(x,.17,.193,.027,{seg:6,rings:4});
+    m.pop();
   });
   R.defineAcc('w17Binocs', (m, A) => {  // binoculars on a strap
     m.setBone(B.CHEST); const h = A.h, p = A.torsoPt(0, 0.3 * h, 0.06);
@@ -39161,7 +39297,18 @@ const BURNS_W234 = {
   // head-bone gear (head joint at the origin, face toward +Z)
   gear: {
     respirator(m) { m.color('#3a3a40').shine(1); BURNS_W234.egg(m, 0, 0.11, 0.17, 0.095, 0.08, 0.07, { seg: 10, rings: 6 }); for (const s of [-1, 1]) { m.push(); m.tf(s * 0.095, 0.08, 0.2, 0, 0.5, s * -0.6); m.color('#e8c020'); m.roundCyl(0, -0.03, 0, 0.048, 0.065, 0.014, { seg: 10 }); m.pop(); } m.shine(0); m.color('#1a1a1e'); BURNS_W234.ring(m, 0, 0.15, 0.0, 0.19, 0.011, { pitch: 0.25, seg: 16, tseg: 3 }); },
-    headlamp(m) { m.color('#1a1a1e'); BURNS_W234.ring(m, 0, 0.28, -0.005, 0.19, 0.014, { seg: 18, tseg: 3 }); m.color('#3a3a40'); BURNS_W234.rb(m, 0, 0.28, 0.19, 0.08, 0.06, 0.045, 0.014); m.color('#fff4c8', 1); BURNS_W234.egg(m, 0, 0.28, 0.215, 0.03, 0.03, 0.012, { seg: 8, rings: 4 }); m.emissive(0); },
+    // Single low-profile LED. On the GLB the centre is in bind space,
+    // just above the sunglass bridge. The fallback rig has a larger head.
+    headlamp(m, hero) {
+      m.push();
+      if (hero) m.tf(0,1.789,.154,-.01,-.26);
+      else m.tf(0,.292,.184,0,-.4,0,1.42);
+      m.color('#322d2a',0).shine(1);
+      m.ellipsoid(0,0,0,.011,.011,.005,{seg:10,rings:4});
+      m.color('#fff4ce',1).shine(0);
+      m.ellipsoid(0,0,.004,.008,.008,.0025,{seg:10,rings:4});
+      m.pop();
+    },
     crystal(m) { m.color('#c8f0ff', 0.4).shine(3); BURNS_W234.lathe(m, 0, -0.06, 0.12, [[0, 0], [0.05, 0.05], [0.04, 0.12], [0, 0.17]], { seg: 6 }); m.shine(0).emissive(0); }
   },
   /* ---------- parades: movers looping along a closed path ---------- */
@@ -41564,6 +41711,9 @@ function burnsW1Timer(g, sec, fn) { const S = BURNS_W1.state; (S.timers || (S.ti
 BURNS_W1.intro = function (g) {
   const S = BURNS_W1.state, man = S.man, C = BURNS_W1.CAR, p = g.player;
   p.teleport(C.x + 0.36, 3.36, C.z + 2.4, 0.3); p.locked = true; p.animOverride = 'sit';
+  // The script is assembled before the walk. Aim at the end of the walk,
+  // not the spot where the Man was standing at the start of the shot.
+  const reveal = { x: C.x - 2.3, y: 5.1, z: C.z + 6.3, tx: C.x + (Game.cssW < Game.cssH ? 7 : 4), ty: 6.6, tz: C.z - 9, fov: 0.8 };
   man.hidden = true;
   const velvet = g.actor('rlVelvet'), candi = g.actor('rlCandi');
   g.cutscene([
@@ -41581,7 +41731,7 @@ BURNS_W1.intro = function (g) {
     { do: g2 => { S.walkT = 0; } },
     { until: g2 => { S.walkT += 1 / 120; const k = Math.min(1, S.walkT / 3.2); man.x = lerp(34, C.x + 7, k); man.z = lerp(236, C.z - 9, k); if (Math.floor(S.walkT * 1.4) !== Math.floor((S.walkT - 1 / 120) * 1.4)) { g2.shake(0.35); burnsSfx('man_stomp', { vol: 0.6 }); g2.fx.dust(man.x, 0.2, man.z, 10); } return k >= 1; } },
     { do: g2 => { man.setState('idle'); man.yaw = Math.atan2(C.x - man.x, C.z - man.z); g2.fx.hearts(man.x, 11, man.z, 20); } },
-    { cam: { x: C.x - 6, y: 4.6, z: C.z + 9, tx: man.x, ty: 9, tz: man.z, fov: 0.95 } },
+    { cam: reveal },
     { say: ['man', ['WHO... IS... SHE?']] },
     { say: [g.actor('chinkaIntro'), ['Uh. Brady? The giant wooden guy is looking at me.']] },
     { do: g2 => { man.setState('grab'); burnsSfx('man_roar', { pitch: 1.3, vol: 0.6 }); } },
@@ -41592,7 +41742,7 @@ BURNS_W1.intro = function (g) {
     { do: g2 => { p.locked = false; p.teleport(C.x - 2.2, 0, C.z + 1.5, Math.PI + 0.4); p.locked = true; p.animOverride = 'yell'; } },
     { say: ['brady', ['HEY! That\'s my wife, you overgrown campfire!']] },
     { do: g2 => { man.setState('walk'); man.yaw = Math.PI + 0.25; S.walkT = 0; } },
-    { cam: { from: { x: C.x - 6, y: 4.6, z: C.z + 9, tx: man.x, ty: 9, tz: man.z, fov: 0.95 }, to: { x: C.x - 3, y: 3, z: C.z + 8, tx: man.x - 6, ty: 8, tz: man.z - 60, fov: 0.9 }, dur: 3 } },
+    { cam: { from: reveal, to: { x: C.x - 3, y: 3, z: C.z + 8, tx: C.x + 1, ty: 8, tz: C.z - 69, fov: 0.9 }, dur: 3 } },
     { until: g2 => { S.walkT += 1 / 120; man.x -= Math.sin(0.25) * 9 / 120; man.z -= 9 / 120; if (Math.floor(S.walkT * 1.6) !== Math.floor((S.walkT - 1 / 120) * 1.6)) { g2.shake(0.25); burnsSfx('man_stomp', { vol: 0.4 }); g2.fx.dust(man.x, 0.2, man.z, 8); } return S.walkT > 2.2; } },
     { say: ['brady', ['CHINKA!', '...Wait. She had both tickets.']] },
     { say: [velvet || 'MAMA VELVET', ['Honey. Go get your girl. We\'ll keep the RV running.']] },
@@ -42124,7 +42274,7 @@ BURNS_W10.buildArena = function (api, g) {
     const d = api.npc(BURNS_W8910_ARCH.npc('firespinner', o)); st.spinners.push(d.id);
   }
   // the Man: phase 1 on top of the saucer
-  const man = new BurnsW8910Man(g, { landmark: true, x: 0, z: 0, y: W.DECK, yaw: 0, scale: 1.0, hp: 3, name: 'THE MAN', title: 'Pavilion Overlord',
+  const man = new BurnsW8910Man(g, { x: 0, z: 0, y: W.DECK, yaw: 0, scale: 1.0, hp: 3, name: 'THE MAN', title: 'Pavilion Overlord',
     attacks: ['bombs', 'sweep', 'fireworks', 'flash'], stun: 7.5, arena: W.ARENA1, covers, flashCharge: 2.8, flashDamage: 2, fireworks: 8, bombs: 7,
     sweepR0: W.SAUCER_R + 0.8, sweepLen: 24, sweepDur: 3.0, sweepArc: 3.4, lines: BURNS_W10_LINES1, phases: BURNS_W10_P1,
     stunLines: ['My saucer... is spinning... or I am...', 'Need... to sit... on my own pavilion...', 'Love is... a long night...'],
@@ -49024,7 +49174,8 @@ BurnsWorlds.register({
     BW.wireGear(g);
     if (M.isDone('darkwads')) for (const a of g.actors) if (a.behName === 'w234Darkwad') a.w234lit = true;
     const cap = g.actor('captain'); if (cap && !BW.engineType('safetycaptain')) BW.attach(cap, BW.attModel('respirator', m => BW.gear.respirator(m)), BURNS_BONES.HEAD);
-    BW.attach(g.player, BW.attModel('headlamp', m => BW.gear.headlamp(m)), BURNS_BONES.HEAD, () => S.headlamp);
+    S.lampLED = BW.attModel('lampLED', m => BW.gear.headlamp(m,true));
+    S.lampBasic = BW.attModel('lampBasic', m => BW.gear.headlamp(m,false));
     S.headlamp = M.isDone('moop');
     if (M.isDone('lanterns')) for (const L of S.lamps) { L.lit = true; L.gl.c = L.gl.c0; }
     if (M.isDone('alley')) { S.alleyDoor.off = true; }
@@ -49100,7 +49251,23 @@ BurnsWorlds.register({
     // lighthouse lamp + jelly bob are visual only
     S.beamA = (S.beamA || 0) + dt * 0.9;
   },
-  drawSkinned(g, R) { BURNS_W234.drawSkinned(g, R); },
+  drawSkinned(g, R) {
+    BURNS_W234.drawSkinned(g, R);
+    const S = BURNS_W2.state;
+    if (!S.headlamp || g.firstPerson()) return;
+    // The procedural pose and the textured animation have different head
+    // origins. Use the exact palette already submitted for Brady this frame.
+    const ch = g.player.ch, bridge = ch._skinActor;
+    const hero = bridge && bridge.active && !bridge.standIn && !BurnsSkinActor.off();
+    const joint = hero ? bridge.asset.jointOf['mixamorig:Head'] : BURNS_BONES.HEAD;
+    if (joint === undefined) return;
+    const bones = hero ? bridge.S.palette : ch.bones;
+    if (S.lampBones !== bones) {
+      S.lampBones = bones;
+      S.lampMount = bones.subarray(joint*12,joint*12+12);
+    }
+    R.skin((hero ? S.lampLED : S.lampBasic).geo,S.lampMount,1,null,0,0);
+  },
   drawSprites(g, R) {
     const S = BURNS_W2.state, SP = BURNS_SPRITES.R, cam = g.cam, t = g.time;
     // fire poi / staffs / fans
