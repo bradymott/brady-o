@@ -12,6 +12,7 @@
 <meta name="application-name" content="Burning Man">
 <meta name="format-detection" content="telephone=no">
 <meta name="theme-color" content="#0d0716">
+<link rel="preload" as="fetch" href="models/index.json" crossorigin="anonymous">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png?v=c5c2b7d6ee33">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=c5c2b7d6ee33">
@@ -14879,10 +14880,12 @@ class BurnsVehicle {
     } else {
       if (I.jumpPressed && !locked) { burnsSfx(this.o.horn || 'artcarHorn'); this.hornT = 0.6; const HL = this.o.hornLines || ['WOOO!', 'ART CAR!', 'Can I get on?!']; for (const a of g.actors) if (Math.hypot(a.x - this.x, a.z - this.z) < 14 && a.friendly && !a.boss) a.say(HL[Math.floor(Math.random() * HL.length)], 1.2); if (this.o.onHorn) this.o.onHorn(g, this); }
       if (I.action && !locked) this.flames(dt); else this.flameT = 0;
-      const e = this.nextPos; e.x = this.x + Math.sin(this.yaw) * this.speed * dt; e.z = this.z + Math.cos(this.yaw) * this.speed * dt;
+      const racing = g.worldId === 500 && !locked;
+      const bearing = racing ? BurnsRacing.slide(this,p,dt,this.yaw-lastYaw,mag) : this.yaw;
+      const e = this.nextPos; e.x = this.x + Math.sin(bearing) * this.speed * dt; e.z = this.z + Math.cos(bearing) * this.speed * dt;
       // keep the car out of static geometry (simple: push its centre)
       const hit = W.push(e, this.r * 0.8, this.y, 2.5, 0.6, this.mv);
-      if (hit) this.speed *= 0.5;
+      if (hit) { this.speed *= 0.5; if (racing) BurnsRacing.resetDrift(); }
       this.x = e.x; this.z = e.z; this.y = W.height(this.x, this.z);
       const B = W.bounds; this.x = clamp(this.x, B.x0 + 4, B.x1 - 4); this.z = clamp(this.z, B.z0 + 4, B.z1 - 4);
       this.syncMover();
@@ -15151,7 +15154,7 @@ class BurnsMissions {
   // Brady used a backpack item / power-up: satisfies active missions with use: id
   noteUse(id) { for (const m of this.list) if (m.state === 'active' && m.def.use === id && !m.used) { m.used = true; if (!m.def.silent) this.g.toast(`${BurnsPack.get(id).name} \u2713 ${m.def.short || m.def.name}`); } }
   used(id) { const m = this.get(id); return !!(m && m.used); }
-  track(id) { const m = this.get(id); if (m && m.state === 'active') { this.tracked = id; this.g.navTT = 0; if (m.def.side) this.g.sidePin = null; } }
+  track(id) { const m = this.get(id); if (m && m.state === 'active') { this.tracked = id; this.g.navTT = 0; if (m.def.side) this.g.sidePin = this.g.journalPin = null; } }
   side() { return this.list.filter(m => m.def.side); }
   // the next thing to do (for the HUD tracker): the tracked mission, else the latest active one
   tracker() {
@@ -15211,6 +15214,10 @@ class BurnsDialog {
   // lines: [ 'text' | {who, text} ...]; who: actor | 'brady' | 'man' | {name, model}
   say(who, lines, done, opts) {
     if (typeof lines === 'string') lines = [lines];
+    const hello=this.g.neighbor;
+    if(hello && hello.actor===who && !this.open) {
+      lines=[hello.text,...lines];this.g.neighbor=null;
+    }
     const items = lines.map(l => typeof l === 'string' ? { who, text: l } : Object.assign({ who }, l));
     this.queue.push(...items);
     if (done) { const prev = this.done; this.done = prev ? () => { prev(); done(); } : done; }
@@ -15640,7 +15647,11 @@ class BurnsPlayScene {
     a.face(p.x, p.z, 1, 100); p.yaw = Math.atan2(a.x - p.x, a.z - p.z);
     this.missions.event('talk', a);
     if (a.beh.talk && a.beh.talk(a, this)) return;
-    if (a.def.talk) { a.def.talk(this, a); return; }
+    if (a.def.talk) {
+      if(this.worldId===500) BurnsCityLife.greet(this,a);
+      try { a.def.talk(this,a); } finally { this.neighbor=null; }
+      return;
+    }
     const lines = a.def.lines || (BURNS_LINES[a.type] || ['Hey!']).slice(0, 2);
     this.say(a, lines, () => {
       const gift = a.def.gift;
@@ -15828,7 +15839,7 @@ class BurnsPlayScene {
     else Game.setScene(new BurnsHubScene({ from: this.worldId }));
   }
   openPause() { if (this.state !== 'play') return; this.paused = true; this.pauseTab = 'main'; this.menuFrom = 'pause'; Input.setMode('ui'); this.buildPause(); this.syncHudButtons(); burnsSfx('pause', null, 'select'); if (Sound.engine) Sound.engine(false, 0); }
-  closePause() { this.dropBackdrop(); this.paused = false; this.menuFrom = null; this.tradeCtx = null; Input.setMode('game'); this.syncHudButtons(); burnsSfx('select'); }
+  closePause() { this.book=this.cameraShot=null; this.dropBackdrop(); this.paused = false; this.menuFrom = null; this.tradeCtx = null; Input.setMode('game'); this.syncHudButtons(); burnsSfx('select'); }
   /* ---------- input ---------- */
   readInput() {
     const p = this.player, I = Input;
@@ -16014,7 +16025,12 @@ class BurnsPlayScene {
     if (this.snapCam) { this.snapCam = false; }
     // look-ahead in the movement direction
     const la = Math.min(1.6, hsp * 0.18);
-    const lx = hsp > 0.5 ? p.vx / hsp * la : 0, lz = hsp > 0.5 ? p.vz / hsp * la : 0;
+    // Ease the lead, including the return to centre on a stop. A snap creates
+    // a new target so teleports cannot drag the previous heading with them.
+    const lead = hsp > 0.5 ? la / hsp : 0, ease = !veh && C.lx !== undefined && !C.riding;
+    const lx = C.lx = ease ? BurnsM.damp(C.lx,p.vx*lead,12,fdt) : p.vx*lead;
+    const lz = C.lz = ease ? BurnsM.damp(C.lz,p.vz*lead,12,fdt) : p.vz*lead;
+    C.riding = !!veh;
     // close mode looks over Brady's right shoulder
     const sh = mode === 'close' ? 0.42 : 0;
     const cy = this.camYaw, ax = C.x + lx - Math.cos(this.camYaw) * sh, ay = C.y, az = C.z + lz + Math.sin(this.camYaw) * sh, want = baseDist;
@@ -16022,15 +16038,17 @@ class BurnsPlayScene {
     // roofs, walls), and only then pull the camera in toward him
     const probe = (pt) => { const dX = -Math.sin(cy) * Math.cos(pt), dY = Math.sin(pt), dZ = -Math.cos(cy) * Math.cos(pt); return Math.max(1.1, W.raycast(ax, ay, az, ax + dX * (want + 0.4), ay + dY * (want + 0.4), az + dZ * (want + 0.4), true, veh && veh.mv) * (want + 0.4) - 0.45); };
     let lift = 0;
-    if (!(this.cine && this.cine.cam) && probe(this.camPitch) < want * 0.7) {
-      let best = probe(this.camPitch);
+    const checkLift = !(this.cine && this.cine.cam);
+    const baseProbe = checkLift ? probe(this.camPitch) : null;
+    if (checkLift && baseProbe < want * 0.7) {
+      let best = baseProbe;
       for (const extra of [0.3, 0.55, 0.8]) { const pt = Math.min(1.3, this.camPitch + extra), al = probe(pt); if (al > best + 0.4) { best = al; lift = pt - this.camPitch; } if (al >= want * 0.85) break; }
     }
     this.camLift = BurnsM.damp(this.camLift || 0, lift, lift > (this.camLift || 0) ? 6 : 1.5, fdt);
+    if (this.camLift < .0001) this.camLift = 0;
     const pitch = this.camPitch + this.camLift;
     const dirX = -Math.sin(cy) * Math.cos(pitch), dirY = Math.sin(pitch), dirZ = -Math.cos(cy) * Math.cos(pitch);
-    const hit = W.raycast(ax, ay, az, ax + dirX * (want + 0.4), ay + dirY * (want + 0.4), az + dirZ * (want + 0.4), true, veh && veh.mv);
-    const allowed = Math.max(1.1, hit * (want + 0.4) - 0.45);
+    const allowed = checkLift && !this.camLift ? baseProbe : probe(pitch);
     this.camD = allowed < this.camD ? allowed : BurnsM.damp(this.camD, Math.min(want, allowed), 2.5, fdt);
     let x = ax + dirX * this.camD, y = ay + dirY * this.camD, z = az + dirZ * this.camD;
     const gy = W.surface(x, z, y + 0.3, 0.2, BURNS_SURF).y;
@@ -16340,6 +16358,10 @@ class BurnsPlayScene {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(BurnsGL.canvas, 0, 0, gw, gh, 0, 0, Game.canvas.width, Game.canvas.height);
+    if (this.shotPending && !this.shutterBusy && !BurnsGL.lost) {
+      BurnsAlbum.snap(this,Game.canvas,this.shotPending);
+      this.shotPending=null;
+    }
     if (frozen && !BurnsGL.lost) {
       try { this.keepBackdrop(gw, gh); } catch (e) { this.dropBackdrop(); } // canvas pressure: keep drawing normally
     }
@@ -16734,6 +16756,7 @@ const BurnsUI = {
   },
   /* ---------- the in-game overlay ---------- */
   drawOverlay(ctx, g, fdt) {
+    if (g.paused && (g.pauseTab==='book'||g.pauseTab==='shutter')) return BurnsBook.draw(ctx,g);
     if (g.state === 'results') return this.drawResults(ctx, g);
     const W = Game.cssW, H = Game.cssH, p = g.player, R = g.R, S = this.safe();
     g.syncHudButtons();
@@ -17147,6 +17170,7 @@ const BurnsUI = {
     const W = Game.cssW, H = Game.cssH, sv = BurnsSave.get(), st = Save.data.settings, bs = sv.settings;
     const bw = Math.min(260, W * 0.62), x = (W - bw) / 2;
     const list = [];
+    if (g.pauseTab==='book'||g.pauseTab==='shutter') return BurnsBook.buttons(g);
     if (g.pauseTab === 'retry') return BurnsRetry.buttons(g);
     if (g.pauseTab === 'pack' || g.pauseTab === 'board' || g.pauseTab === 'trade') return this.buildMenu(g);
     if (g.pauseTab === 'citymap' && typeof BurnsNav !== 'undefined') return BurnsNav.buildMap(g);
@@ -17207,6 +17231,9 @@ const BurnsUI = {
       if (g.parentScene) items.push(['LEAVE' + (g.placeName ? ' ' + String(g.placeName).toUpperCase() : ''), () => { g.paused = false; BurnsOpen.leave(g, 'leave'); }]);
       else if (g.def.open) items.push(['MAP', () => { if (g.def.cityMap && typeof BurnsNav !== 'undefined') BurnsNav.openMap(g); else { g.paused = false; g.openTravelMap(); } }]);
       else items.push(['WORLD SELECT', () => { g.paused = false; g.quit(true); }]);
+      if (typeof BurnsBook !== 'undefined') {
+        items.push(['PHOTO MODE',()=>BurnsBook.camera(g)],['PLAYA JOURNAL',()=>BurnsBook.open(g,4)]);
+      }
       items.push(['SETTINGS', () => { g.pauseTab = 'settings'; g.buildPause(); }]);
       items.push(['QUIT TO TITLE', () => { g.paused = false; g.quit(false); }]);
       // one column, or two when the screen is too short (landscape phones)
@@ -17220,11 +17247,19 @@ const BurnsUI = {
     return list;
   },
   updatePause(g, dt) {
+    if (Input.pausePressed && (g.pauseTab==='book'||g.pauseTab==='shutter')) return BurnsBook.back(g);
     if (Input.pausePressed && g.pauseTab === 'retry') { BurnsRetry.finish(g,false); return; }
     if (Input.pausePressed) { if (g.pauseTab === 'pack' || g.pauseTab === 'board' || g.pauseTab === 'trade') g.menuBack(); else if (g.pauseTab !== 'main') { g.pauseTab = 'main'; g.buildPause(); } else g.closePause(); return; }
     if (g.pauseTab === 'testjump' && typeof BurnsTestJump !== 'undefined') BurnsTestJump.update(g);
     const hit = BurnsUIKit.hitButtons(g.pauseUI);
     if (hit) { burnsSfx('select'); hit.fn(); return; }
+    if (g.pauseTab==='shutter' && Input.taps.length) {
+      const z=g.cameraShot, tap=Input.taps[0];
+      z.x=clamp(z.x+(tap.x/Game.cssW-.5)/z.zoom,0,1);
+      z.y=clamp(z.y+(tap.y/Game.cssH-.5)/z.zoom,0,1);
+      if(z.zoom===1) z.zoom=1.5;
+      z.note=''; g.buildPause(); return;
+    }
     if (g.pauseTab === 'missions') { for (const t of Input.taps) { if (t.y > Game.cssH * 0.15) g.missionScroll = ((g.missionScroll || 0) + (t.y > Game.cssH * 0.6 ? 1 : -1)); } }
   },
   drawPause(ctx, g) {
@@ -18431,7 +18466,7 @@ class BurnsCrowds {
   }
   bank(look, anim, phase) {
     const k = look + '#' + anim + '#' + phase; let b = this.banks[k];
-    if (!b) { const ch = new BurnsChar(this.looks[look]); ch.play(anim, null, true); ch.animT = phase; ch._stridePhase = phase % 1; ch.update(0); ch.compute(); b = this.banks[k] = { ch, key: k }; }
+    if (!b) { const ch = new BurnsChar(this.looks[look]); ch.play(anim, null, true); ch.animT = phase; ch._stridePhase = phase % 1; ch.update(0); ch.compute(); b = this.banks[k] = { ch, key: k, keys: [k+'|0',k+'|1',k+'|2'] }; }
     return b;
   }
   add(x, z, o) {
@@ -18457,14 +18492,17 @@ class BurnsCrowds {
     const B = R.B, fl = Math.hypot(B.fx, B.fz) || 1, ux = B.fx / fl, uz = B.fz / fl;
     for (const it of this.list) {
       if (it.hidden) { it.vis = false; continue; }
-      const dx = it.x - cam.x, dz = it.z - cam.z, d = Math.hypot(dx, dz);
-      it.vis = false; it.d = d;
-      if (d > maxD || (d > 4 && dx * ux + dz * uz < -2 - d * 0.25)) continue;
+      const dx = it.x - cam.x, dz = it.z - cam.z, d2 = dx*dx + dz*dz;
+      it.vis = false;
+      if (d2 > maxD*maxD) continue;
+      const d = Math.sqrt(d2);
+      if (d > 4 && dx * ux + dz * uz < -2 - d * 0.25) continue;
+      it.d = d;
       if (R.planes && !BurnsM.sphereVisible(R.planes,it.x,it.y+it.s,it.z,1.65*it.s)) continue;
       // Beyond 12 m everyone with the same
       // look and animation shares one pose (fewer batches, nobody can tell)
       // (talking hands are too small to see past 12 m: those people just stand)
-      const lv = d < 12 ? 0 : d < 38 ? 1 : 2, bk = lv ? (it.bankFar || (it.bankFar = this.bank(it.look, it.anim === 'talk' ? 'idle' : it.anim, 0))) : it.bank, key = bk.key + '|' + lv;
+      const lv = d < 12 ? 0 : d < 38 ? 1 : 2, bk = lv ? (it.bankFar || (it.bankFar = this.bank(it.look, it.anim === 'talk' ? 'idle' : it.anim, 0))) : it.bank, key = bk.keys[lv];
       let b = this.map.get(key);
       if (!b) { b = { look: it.look, bank: bk, lv, data: new Float32Array(32 * 8), n: 0, dirty: true }; this.map.set(key, b); }
       if ((b.n + 1) * 8 > b.data.length) { const D2 = new Float32Array(b.data.length * 2); D2.set(b.data); b.data = D2; }
@@ -18558,6 +18596,240 @@ const BurnsOpen = {
 };
 
 if (typeof window !== 'undefined') window.BRADY_BURNS = Object.assign(window.BRADY_BURNS || {}, { BurnsTiles, BurnsInstancer, BurnsCrowds, BurnsOpen });
+
+/* ---- 41_burns_album.js ---- */
+// The shutter copies the clean 3D layer before the HUD is composited.
+// Only manually requested photos and Flash's three shots enter this device-local store.
+const BurnsAlbum = {
+  limit:24,
+  open() {
+    if (!this.db) this.db = new Promise((resolve,reject)=>{
+      const request = indexedDB.open('bgtbm-scrapbook',1);
+      request.onupgradeneeded = () => request.result.createObjectStore('shots',{autoIncrement:true});
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => { db.close(); this.db=null; };
+        resolve(db);
+      };
+    }).catch(e=>{ this.db=null; throw e; });
+    return this.db;
+  },
+  async store(action,key) {
+    const db = await this.open();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('shots', action==='save'||action==='remove'?'readwrite':'readonly');
+      const shots=tx.objectStore('shots');
+      let request;
+      if (action==='save') {
+        const count=shots.count();
+        count.onsuccess=()=>{ if(count.result>=this.limit) tx.abort(); else request=shots.add(key); };
+      } else if (action==='remove') request=shots.delete(key);
+      else if (action==='keys') request=shots.getAllKeys();
+      else request=shots.get(key);
+      tx.oncomplete=()=>resolve(request.result);
+      tx.onabort=()=>reject(tx.error || Error('full'));
+    });
+  },
+  crop(ctx,src,w,h,Z) {
+    const k=Z.zoom, sw=src.width/k, sh=src.height/k;
+    const x=clamp(Z.x*src.width-sw/2,0,src.width-sw);
+    const y=clamp(Z.y*src.height-sh/2,0,src.height-sh);
+    ctx.drawImage(src,x,y,sw,sh,0,0,w,h);
+  },
+  async snap(g,src,label,Z) {
+    if (!src || !src.width || g.shutterBusy) return;
+    g.shutterBusy=true;
+    const note = text => {
+      if (Z && g.cameraShot===Z) Z.note=text;
+      else if (Game.scene===g) g.toast(text);
+    };
+    const k=Math.min(1,1440/Math.max(src.width,src.height));
+    const c=makeCanvas(Math.round(src.width*k),Math.round(src.height*k));
+    try {
+      if (Z) Z.note='SAVING…';
+      const ctx=c.getContext('2d',{alpha:false});
+      if(Z) this.crop(ctx,src,c.width,c.height,Z);
+      else ctx.drawImage(src,0,0,c.width,c.height);
+      const blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.89));
+      if(!blob) throw Error('encoding');
+      await this.store('save',{blob,label,when:Date.now()});
+      note('SAVED TO SCRAPBOOK');
+      if (Z) burnsSfx('camera_flash',{vol:.65});
+      if (g.paused && g.pauseTab==='book' && g.book.tab===0) this.read(g.book);
+    } catch(e) { note(e.message==='full'?'ALBUM FULL · REMOVE A SHOT':'COULD NOT SAVE ON THIS DEVICE'); }
+    finally { c.width=c.height=0; g.shutterBusy=false; }
+  },
+  async read(b,index=0,remove=false) {
+    const generation=++b.generation;
+    b.confirm=false; b.image=null; b.note='OPENING SCRAPBOOK…';
+    try {
+      if (remove) await this.store('remove',b.keys[b.index]);
+      const keys=(await this.store('keys')).reverse();
+      if (generation!==b.generation) return;
+      b.keys=keys;
+      if (!keys.length) { b.note='Take your first shot in PHOTO MODE'; return; }
+      b.index=(index+keys.length)%keys.length;
+      if (remove) b.index=Math.min(index,keys.length-1);
+      const row=await this.store('read',keys[b.index]);
+      const image=new Image(), url=URL.createObjectURL(row.blob);
+      try { image.src=url; await image.decode(); } finally { URL.revokeObjectURL(url); }
+      if(generation!==b.generation) return;
+      b.image=image;
+      b.note=row.label+'   /   '+new Date(row.when).toLocaleDateString()+'   ·   '+(b.index+1)+' OF '+keys.length;
+    } catch(e) { if(generation===b.generation) b.note='Scrapbook unavailable on this device'; }
+  }
+};
+
+// Shared pause pages. The album decodes just one JPEG at a time.
+const BurnsBook = {
+  tabs:['PHOTOS','PEOPLE','SECRETS','CAMP','CITY'],
+  open(g,tab) {
+    g.pauseTab='book';
+    g.book={tab,step:0,generation:0,note:'',index:0};
+    if(tab===0) BurnsAlbum.read(g.book);
+    g.buildPause();
+  },
+  camera(g) {
+    g.cameraShot={zoom:1,x:.5,y:.5,note:''};
+    g.pauseTab='shutter'; g.buildPause();
+  },
+  back(g) {
+    g.book=g.cameraShot=null;
+    g.pauseTab='main'; g.buildPause();
+  },
+  frame() {
+    const s=BurnsUI.safe(), W=Game.cssW,H=Game.cssH;
+    const w=Math.min(W-s.l-s.r-24,650), x=s.l+(W-s.l-s.r-w)*.5;
+    return {x,w,c:x+w/2,top:s.t+12,bottom:H-s.b-12};
+  },
+  buttons(g) {
+    const {x,w,top,bottom}=this.frame(), list=[];
+    const row=(items,y,h=40)=>{
+      const step=(w+10)/items.length;
+      items.forEach(([label,fn,active],i)=>list.push({x:x+i*step,y,w:step-10,h,label,
+        size:clamp(Math.floor((step-18)/(label.length*.73)),9,14),fn,primary:!!active}));
+    };
+    const back=()=>this.back(g);
+    if(g.pauseTab==='shutter') {
+      const z=g.cameraShot;
+      row([['BACK',back],[z.zoom+'×',()=>{
+        z.zoom=z.zoom===1?1.5:z.zoom===1.5?2:1;if(z.zoom===1)z.x=z.y=.5;z.note='';g.buildPause();
+      }],['SNAP',()=>BurnsAlbum.snap(g,g.backdrop,g.def.name,z),true],['ALBUM',()=>this.open(g,0)]],bottom-40);
+    } else {
+      const b=g.book;
+      row(this.tabs.map((name,i)=>[name,()=>this.open(g,i),i===b.tab]),top,34);
+      const advance=d=>{
+        if(!b.tab) { BurnsAlbum.read(b,b.index+d); g.buildPause(); }
+        else { b.step+=d;g.buildPause(); }
+      };
+      if (b.confirm) row([['KEEP PHOTO',()=>{b.confirm=false;g.buildPause();}],['DELETE PHOTO',()=>{
+        BurnsAlbum.read(b,b.index,true); g.buildPause();
+      },true]],bottom-40);
+      else {
+        const actions=[['BACK',back],['PREV',()=>advance(-1)],['NEXT',()=>advance(1)]];
+        if (!b.tab) actions.push(['CAMERA',()=>this.camera(g),true],['DELETE',()=>{
+          if (b.image) {b.confirm=true; g.buildPause();}
+        }]);
+        else {
+          const page=BurnsCityLife.page(g,b);
+          if (page.button) actions.push([page.button,()=>{page.run();g.buildPause();},true]);
+        }
+        row(actions,bottom-40);
+      }
+    }
+    list.focus=0; return list;
+  },
+  // A little enamel badge per Journal section, drawn at display resolution.
+  badge(ctx,tab,x,y,r) {
+    const accent=['#ffca64','#ff94de','#68ffec','#ffca64','#91caff'][tab];
+    ctx.save();ctx.translate(x,y);ctx.scale(r/64,r/64);
+    const circle=(a,b,z,fill)=>{
+      ctx.beginPath();ctx.arc(a,b,z,0,TAU);
+      if(fill){ctx.fillStyle=fill;ctx.fill();}else ctx.stroke();
+    };
+    const line=(...pts)=>{
+      ctx.beginPath();ctx.moveTo(pts[0],pts[1]);
+      for(let i=2;i<pts.length;i+=2)ctx.lineTo(pts[i],pts[i+1]);
+      ctx.stroke();
+    };
+    ctx.strokeStyle=accent;ctx.lineWidth=1.25;ctx.lineJoin=ctx.lineCap='round';
+    circle(0,0,62,'#211132');circle(0,0,62);
+    ctx.setLineDash([1,5]);circle(0,0,55);ctx.setLineDash([]);
+    ctx.lineWidth=3;
+    if(tab===1) {
+      for(const side of [-1,1]) {
+        const a=side*16;
+        circle(a,-12,10);line(a-14,19,a-12,10,a,4,a+12,10,a+14,19);
+      }
+    } else if(tab===2) {
+      line(-33,14,-19,-19,9,-9,25,-23,30,14,3,25,-19,-19);
+      for(const [a,b] of [[-33,14],[-19,-19],[9,-9],[25,-23],[30,14],[3,25]])circle(a,b,4,'#ffe294');
+    } else if(tab===3) {
+      line(-33,24,6,-35);line(33,24,-6,-35);line(-35,24,35,24);
+      line(-12,24,0,2,12,24);line(-14,-4,14,-4);circle(24,-17,5,'#fff1b3');
+    } else if(tab===4) {
+      circle(0,-6,16,'#ffb14c');
+      line(-38,0,-19,-7,-4,5,23,-11,38,-1);
+      for(let i=0;i<4;i++)line(-33+6*i,10+i*6,33-6*i,10+i*6);
+    } else {
+      line(-32,20,-32,-15,-15,-15,-9,-23,9,-23,15,-15,32,-15,32,20,-32,20);
+      circle(0,2,12);circle(23,-8,2,accent);
+    }
+    ctx.restore();
+  },
+  draw(ctx,g) {
+    const {x,w,c,top,bottom}=this.frame(), W=Game.cssW,H=Game.cssH;
+    let center=c, width=w-16;
+    const label=(text,y,size,color,ui=true)=>BurnsUI.text(ctx,text,center,y,BurnsUI.fitSize(ctx,text,size,width,ui),color,{ui,stroke:false});
+    ctx.save();
+    if(g.pauseTab==='shutter') {
+      const z=g.cameraShot;
+      if(g.backdrop) BurnsAlbum.crop(ctx,g.backdrop,W,H,z);
+      const note=z.note || (z.zoom===1?'PHOTO MODE   /   TAP TO ZOOM':'TAP TO REFRAME');
+      BurnsUI.pill(ctx,c-Math.min(150,w/2),top,Math.min(300,w),32,'rgba(12,6,25,.85)');
+      label(note,top+16,12,'#fff3c1');
+    } else {
+      ctx.fillStyle='rgba(10,5,26,.91)';ctx.fillRect(0,0,W,H);
+      const b=g.book,y=top+54,h=bottom-y-55;
+      if(!b.tab) {
+        if(b.image) {
+          const k=Math.min((w-12)/b.image.width,(h-40)/b.image.height);
+          const iw=k*b.image.width,ih=k*b.image.height,iy=y+(h-34-ih)/2;
+          ctx.fillStyle='#fff2d3'; ctx.fillRect(c-iw/2-4,iy-4,iw+8,ih+8);
+          ctx.drawImage(b.image,c-iw/2,iy,iw,ih);
+        }
+        if(!b.image && h>340)this.badge(ctx,0,c,y+h*.5-94,54);
+        label(b.confirm?'Permanently delete this photo?':b.note,b.image?y+h-12:y+h*.5,14,'#ffe4aa');
+      } else {
+        const d=BurnsCityLife.page(g,b),k=Math.min(1.15,h/200);
+        const tall=h>395, wide=!tall && w>=580 && h>=185;
+        const cy=y+h*.5+(tall?65:0);
+        if(tall)this.badge(ctx,b.tab,c,cy-195,Math.min(79,h*.13));
+        if(wide) {
+          this.badge(ctx,b.tab,x+83,cy,63);
+          center+=79;width-=158;
+        }
+        label(d.eyebrow,cy-79*k,13,'#7dfbe4');
+        label(d.title,cy-41*k,26,'#ffcc68',false);
+        ctx.font='600 15px '+FONT_UI;
+        const lines=BurnsUI.wrap(ctx,d.text,Math.min(width-10,440));
+        const step=Math.min(21,(h*.45)/lines.length);
+        lines.forEach((line,i)=>label(line,cy+22*k+(i-(lines.length-1)/2)*step,Math.min(15,step*.83),'#ffffff'));
+        label(d.footer,cy+79*k,12,'#f8a5d7');
+        const count=[0,BurnsCityLife.people.length,BurnsCityLife.secrets.length,1+Object.keys(BW17.DECOR).length,5][b.tab];
+        for(let i=0;i<count;i++) {
+          const active=i===((b.step%count)+count)%count, dy=tall?128:98*k;
+          ctx.beginPath();ctx.fillStyle=active?'#ffb852':'#685474';
+          ctx.arc(center+(i-(count-1)/2)*13,cy+dy,active?3.6:2.3,0,TAU);ctx.fill();
+        }
+      }
+    }
+    BurnsUIKit.drawButtons(ctx,g.pauseUI);
+    ctx.restore();
+  }
+};
+if(typeof window!=='undefined') Object.assign(window.BRADY_BURNS,{BurnsBook,BurnsAlbum});
 
 /* ---- 41_burns_artcars.js ---- */
 /* ============================================================
@@ -18826,6 +19098,7 @@ const BurnsArtCars = {
     for (const c of mine) {
       if (c.gone) continue;
       const mv = c.mv, car = c.car;
+      if (mv.visible === false) { c.drawn=c.inView=false; c.d2=Infinity; c.lastT=null; continue; }
       const dt = c.lastT === null ? 0 : Math.max(0, Math.min(0.25, t - c.lastT)); c.lastT = t;
       const dx = mv.x - c.px, dz = mv.z - c.pz; c.px = mv.x; c.pz = mv.z;
       const dist = Math.hypot(dx, dz), fwd = dx * Math.sin(mv.yaw) + dz * Math.cos(mv.yaw);
@@ -24588,6 +24861,349 @@ if (typeof window !== 'undefined') {
   setTimeout(() => { try { BurnsCast.preload(); } catch (e) { /* ignore */ } }, 1500);
 }
 
+/* ---- 41_burns_citylife.js ---- */
+// Free-roam activities. A single optional Journal pin never changes a mission's state.
+const BurnsCityLife = {
+  people:[
+    ['owFlash','Flash','owPhoto','4:30 & Esplanade','I saved the front cover for your Galleon shot, Brady.'],
+    ['owFrosty','Frosty','owIce','6:00 & Esplanade','Melty sent a thank-you note. It was a puddle.'],
+    ['owLou','Lou','owLost','3:00 & Bonfire','We matched the sock, Brady. The whole office cried.'],
+    ['owNell','Nell','owNell','3:00 & Esplanade','I walked two new people home today. Passing it on!'],
+    ['owRudy','Rudy','owThief','5:30 & Carousel','See the enormous lock on my bike? I named it Brady.'],
+    ['owRae','Racer Rae','owRace','6:00 promenade','Brady! I heard those tires singing all the way round the Man.'],
+    ['owBolt','Bolt','owDome','7:00','That dome stood through the wind. You built that, Brady.'],
+    ['owAuntie','Auntie Thunder','owDome2','Thunderdome','There’s the champ. Your corner is still cheering.'],
+    ['owSage','Sage','owTemple','Center Camp','Brady. I saw your tracks all the way out to the Temple.']
+  ],
+  secrets:[
+    {x:218,z:-381,name:'Glass Orchard',clue:'Beyond the rocket, listen for wind chimes. Stand inside the blue trees and play them.',gift:'grove',action:'PLAY CHIMES'},
+    {x:-368,z:-299,name:'Sun Dial',clue:'Head northwest to the brass rings. Turn the dial to light the missing sun.',gift:'sunwheel',action:'TURN THE SUN'},
+    {x:-101,z:-536,name:'Midnight Radio',clue:'Past the Temple, a red antenna waits for night. Tune in for a private show.',gift:'radio',action:'TUNE RADIO'}
+  ],
+  shows:[
+    {x:41,y:0,z:242,name:'Ember Waltz',hint:'Spin inside the ring with the fire dancers.'},
+    {x:218,y:0,z:-55,name:'Blue Hour',hint:'Follow the blue hoops and spin with the crew.'},
+    {x:-232,y:0,z:44,name:'Dust Ballet',hint:'Find the magenta beams. Spin in the circle.'}
+  ],
+  colors:[[1,.35,.08],[.12,.86,1],[1,.15,.65]],
+  gifts:{grove:'Glass lanterns',sunwheel:'Sun medallion',radio:'Radio tower',pennants:'Friendship flags',marquee:'Festival arch'},
+  clock:['day','dusk','night','dawn'],
+  phases:['Daylight','Golden hour','After dark','Sunrise'],
+  memory(id) { return BurnsSave.flag(500,'met:'+id)||0; },
+  greet(g,a) {
+    if(g.worldId!==500 || !a?.id || g.cine || g.dialog.open) return;
+    const q=this.people.find(f=>f[0]===a.id);
+    if(!q) return;
+    const seen=this.memory(q[0]), done=g.missions.isDone(q[2]);
+    const level=done?3:seen && g.lastVisit!==a.id?Math.max(2,seen):seen||1;
+    g.lastVisit=a.id;
+    if(level!==seen) BurnsSave.flag(500,'met:'+q[0],level);
+    if(level===3 && seen!==3) {
+      g.player.heal(1);
+      g.toast(q[1].toUpperCase()+'  ·  NEW FRIEND');
+      if(this.people.filter(f=>this.memory(f[0])===3).length===2) BW17.giveDecor(g,'pennants');
+    }
+    if (seen || done) {
+      const tip=level===3?q[4]:level===2?'Good to see you again, Brady!':'Hey, Brady!';
+      // Prepend only to this actor's normal conversation, preserving the
+      // original completion callback (including the race and dome prompts).
+      g.neighbor={actor:a,text:tip};
+    }
+  },
+  route(g,target) {
+    if (g.journalPin===target) g.journalPin=null;
+    else { g.journalPin=target; g.sidePin=null; }
+    g.navTT=0;
+  },
+  page(g,b) {
+    const city=g.worldId===500, S=city?BURNS_OW.state:null, here=S?.life;
+    const pick=a=>a[((b.step%a.length)+a.length)%a.length];
+    const page=(eyebrow,title,text,footer,button,run)=>({eyebrow,title,text,footer,button,run});
+    const destination=(title,text,t,footer,tag)=>{
+      const distance=city && t?Math.round(Math.hypot(t.x-g.player.x,t.z-g.player.z)):0;
+      const pinned=g.journalPin===t;
+      const prompt=!city?'FIND IN BLACK ROCK CITY':!t?footer:
+        (pinned && !BurnsSave.get().settings.sideGuide?'SIDE ARROW OFF  ·  ':'')+distance+' m   /   '+footer;
+      return page(tag,title,text,prompt,city&&t?(pinned?'UNPIN':'PIN'):null,()=>this.route(g,t));
+    };
+    if (b.tab===1) {
+      const q=pick(this.people), level=this.memory(q[0]), a=city&&g.actor(q[0]);
+      const done=city?g.missions.isDone(q[2]):BurnsSave.get().missions['500:'+q[2]]==='done';
+      const name=city&&g.missions.get(q[2])?.def.name;
+      const story=level===3?'“'+q[4]+'”':done?'You finished the job. Go back and say hello.':
+        'Find '+q[1]+' near '+q[3]+'. '+(name?'Help with '+name+', then visit again.':'Help out and return to become friends.');
+      return destination(q[1],story,a&&!a.hidden?a:null,['NOT MET','MET','FAMILIAR','FRIENDS'][level],
+        'PLAYA PEOPLE  /  '+this.people.filter(p=>this.memory(p[0])===3).length+' OF '+this.people.length+' FRIENDS');
+    }
+    if (b.tab===2) {
+      const q=pick(this.secrets),owned=BW17.decorOwned(q.gift);
+      return destination(owned?q.name:'Signal 0'+(this.secrets.indexOf(q)+1),q.clue,q,
+        owned?'FOUND  ·  '+this.gifts[q.gift].toUpperCase():'FOLLOW THE SIGNAL','DEEP PLAYA  /  '+this.secrets.filter(s=>BW17.decorOwned(s.gift)).length+' OF 3');
+    }
+    if (b.tab===3) {
+      const props=Object.keys(BW17.DECOR), id=pick(['lights',...Object.keys(this.gifts),...props.filter(id=>!this.gifts[id])]);
+      const count=props.filter(id=>BW17.decorOwned(id)).length;
+      const tag='ROOT SOCIETY  /  '+count+' OF '+props.length+' KEEPSAKES';
+      if(id==='lights') {
+        const theme=BurnsSave.flag(17,'lanternTone')||0;
+        return page(tag,'Tipi lights',['Soft amber at your door.','Glacial blue at your door.','Orchid pink at your door.','Porch lights off.'][theme]+' Change your camp from anywhere. Visit your tipi to see it.',
+          'BROWSE KEEPSAKES','CHANGE',()=>{BurnsSave.flag(17,'lanternTone',(theme+1)%4);BW17.syncDecor(g);});
+      }
+      const got=BW17.decorOwned(id), on=BW17.decorOn(id), secret=this.secrets.find(s=>s.gift===id);
+      const hint=secret?'Discover '+secret.name+' in deep playa. See Secrets for a clue.':
+        id==='pennants'?'Make two friends. Visit People to follow up after a job.':
+        id==='marquee'?'Finish a live dance show. See City for the next performance.':'Complete side jobs around the city and Root Society.';
+      return page(tag,BW17.DECOR[id],got?'This keepsake belongs to you. '+(on?'It is on display at your tipi.':'It is packed away.'):hint,got?(on?'ON DISPLAY':'IN STORAGE'):'LOCKED',
+        got?(on?'STORE':'DISPLAY'):null,()=>{BurnsSave.flag(17,'decor:'+id,on?'off':true);BW17.syncDecor(g);});
+    }
+    const entry=pick([0,1,2,3,4]);
+    if(entry===0) {
+      const sky=here?this.phases[here.phase]:'City forecast';
+      const wind=here?(here.dust>.04?'Dust front over the city.': 'Next dust front in '+Math.ceil((355-here.weather)%210)+' s.'):'Return to the city to see the forecast.';
+      return page('BLACK ROCK CITY  /  1 OF 5',sky,wind+' Browse the live show, parade and race with the arrows below. Pin a stop to use the side arrow.','CITY GUIDE');
+    }
+    if(entry===1) {
+      const q=this.shows[here?.stage||0];
+      return destination(q.name,q.hint+' Three spins earn a festival arch for your tipi.',q,
+        here?(here.showTime>=135?'PLAYING HERE':'MOVES IN '+Math.ceil(135-here.showTime)+'s'):'DANCE SHOW','LIVE SHOW  /  2 OF 5');
+    }
+    if(entry===2) return destination('Whale procession','Join the glowing caravan around the Man. Keep up for eight seconds to win Glow.',S?.cars[0]?.mv,'MOVING TARGET','ART CAR PARADE  /  3 OF 5');
+    if(entry===3) return destination('Round the Man','Two rivals, ten gates. Pink gates 3, 6 and 9 cut inside. Steer hard at speed and straighten for turbo. Cyan traces your best clean run.',city?g.actor('owRae'):null,
+      BurnsSave.flag(500,'raceBest')?'BEST '+BurnsSave.flag(500,'raceBest')+'s':'TALK TO RAE','RACING  /  4 OF 5');
+    return page('FIELD NOTES  /  5 OF 5','Your week','Take photos from the pause menu. Flash’s three quest shots also go into your scrapbook. Find deep-playa secrets and make friends to decorate your home.','PHOTOS STAY ON THIS DEVICE');
+  },
+  build(g,api,S) {
+    const L=S.life={age:0,skyTime:0,weather:0,showTime:0,stage:0,phase:0,dust:0,spark:0,sites:[],chorus:[],parade:[],tick:0};
+    // No solid walls, only an open path into the centre of each sculpture.
+    for(const [i,q] of this.secrets.entries()) {
+      const art=api.mover(m=>{
+        if(i===0) {
+          for(let j=0;j<7;j++) {
+            const a=j*TAU/7,x=Math.cos(a)*5,z=Math.sin(a)*5,h=4+Math.cos(a*3)*1.6;
+            m.color('#365886').shine(2);m.limb(x,0,z,x,h,z,.25,.08,{seg:6});
+            for(let k=-1;k<=1;k++) {
+              const dx=x+k*Math.sin(a)*.78,dz=z-k*Math.cos(a)*.78;
+              m.color('#6cb2b2').limb(x,h-1,z,dx,h+.65,dz,.075,.035,{seg:4});
+              m.color(k?'#5bf2ff':'#ffc591',.82);
+              m.limb(dx,h,dz,dx,h+.68,dz,.03,.31,{seg:5});
+              m.limb(dx,h+.68,dz,dx,h+1.16,dz,.31,.01,{seg:5});
+            }
+          }
+        } else if(i===1) {
+          for(let j=0;j<3;j++) {
+            m.push();m.tf(0,4.8,0,Math.PI/2,j*1.05);
+            m.color(j===1?'#ff762d':'#ffdd79',.38).shine(2);
+            m.torus(0,0,0,4.9-j*.67,.105,{seg:32,tseg:5});m.pop();
+          }
+          for(let j=0;j<18;j++) {
+            const a=j*TAU/18,x=Math.sin(a),y=Math.cos(a);
+            m.limb(x*4.8,4.8+y*4.8,0,x*6,4.8+y*6,0,.19,.015,{seg:5});
+          }
+          m.color('#ffd181',.75);m.ball(0,4.8,0,.86,{seg:12,rings:7});
+        } else {
+          for(let j=0;j<3;j++) {
+            const a=j*TAU/3;
+            m.color('#462960');m.limb(Math.sin(a)*4,0,Math.cos(a)*4,0,11,0,.3,.05,{seg:6});
+            m.color('#ff467f',1);m.torus(0,7+j*1.3,0,1+j*.62,.085,{seg:22,tseg:4});
+          }
+          m.color('#fa4686',.8);m.ball(0,11,0,.41,{seg:8,rings:6});
+          m.color('#271c45');m.box(0,.68,-1,2.7,1.36,.45);
+          for(let k=-4;k<=4;k++) { m.color('#89fff7',1);m.box(k*.24,.85,-.755,.11,.28+.2*Math.cos(k),.06); }
+        }
+        return {cols:[]};
+      },{noAO:true});
+      Object.assign(art,{x:q.x,z:q.z,noCollide:true,viewRadius:13});
+      L.sites.push(art);
+      api.interact({x:q.x,z:q.z,r:4,label:q.action,fn:gg=>this.discover(gg,i)});
+    }
+    for(let i=0;i<10;i++) {
+      const a=TAU*i/10;
+      const d=api.extra(this.shows[0].x+Math.cos(a)*6,this.shows[0].z+Math.sin(a)*6,{anim:'dance',yaw:-a-Math.PI/2,look:i%2?2:3,phase:i%2?.41:0});
+      if(d) L.chorus.push(d);
+    }
+    // The whale leads two illuminated festival floats in its clear lane.
+    for(let j=0;j<2;j++) {
+      const kite=api.mover(m=>{
+        m.color('#312343').shine(2);
+        m.limb(0,.4,-2,0,.4,2,.6,.35,{seg:6});m.limb(0,.4,0,0,4,0,.12,.05,{seg:5});
+        for(const d of [-1,1]) {
+          m.color(j?'#fc4bb2':'#4ff2ff',.78);
+          for(let k=0;k<7;k++) {
+            const x=(k+1)*.39*d, y=3.1+Math.sin((k+1)*.48)*1.65;
+            m.limb(x,y-1+k*.1,-1,x,y,1-k*.1,.055,.16,{seg:4});
+          }
+          m.color('#ffaa44',.85);
+          m.limb(0,3.5,0,d*.6,4.3,1,.05,.08,{seg:4});
+        }
+        return {cols:[]};
+      });
+      kite.noCollide=true; kite.viewRadius=7;L.parade.push(kite);
+    }
+    this.floats(S);
+  },
+  floats(S) {
+    const C=S.cars[0]; if(!C) return;
+    for(let i=0;i<S.life.parade.length;i++) {
+      const a=C.a-(i+1)*.18,m=S.life.parade[i];
+      m.x=Math.sin(a)*C.r;m.z=-Math.cos(a)*C.r;m.y=.2+Math.sin(S.t*2+i)*.15;m.yaw=Math.PI/2-a;
+    }
+  },
+  discover(g,i) {
+    const L=BURNS_OW.state.life, q=this.secrets[i];
+    if(i===2 && !this.afterDark(g)) {
+      g.say({name:'MIDNIGHT RADIO'},['Only static. Come back after dark, or wait here for the stars.']);
+      return;
+    }
+    if(L.play?.id===i && L.play.left>0) return;
+    L.play={id:i,left:i===2?28:8,beat:0,n:0};
+    if(g.journalPin===q) this.route(g,q);
+    const first=!BW17.decorOwned(q.gift);
+    if(first) { BW17.giveDecor(g,q.gift,true);g.addGlow(25);g.saveRun(); }
+    g.banner(q.name,first?'+25 GLOW  ·  '+this.gifts[q.gift].toUpperCase():'PLAYING AGAIN',{small:true,col:'#7bffde'});
+    burnsSfx('gift');
+  },
+  afterDark(g) { return (g.R?.night||0)>.48 || g.env?.sunDir?.[1]<-.07; },
+  moveStage(g,L) {
+    const old=this.shows[L.stage];
+    L.stage=(L.stage+1)%this.shows.length;L.showTime=0;
+    const q=this.shows[L.stage];
+    if(g.journalPin===old) { g.journalPin=q;g.navTT=0; }
+    for(let i=0;i<L.chorus.length;i++) {
+      const a=TAU*i/L.chorus.length,d=L.chorus[i]; d.x=q.x+6*Math.cos(a);d.z=q.z+6*Math.sin(a);
+    }
+    if(!g.banners.length && !g.toasts.length)g.toast('LIVE  ·  '+q.name.toUpperCase()+'  /  PLAYA JOURNAL');
+  },
+  step(g,dt) {
+    const S=BURNS_OW.state,L=S.life,p=g.player;
+    this.floats(S);
+    for(const site of L.sites) site.visible=(site.x-p.x)**2+(site.z-p.z)**2<220*220;
+    const q=this.shows[L.stage],d2=(p.x-q.x)**2+(p.z-q.z)**2;
+    const free=!g.cine && !p.dead && !p.locked && !g.dialog.open && !BurnsOutings.busy(g);
+    this.sky(g,L,dt,free);
+    if(!free) return;
+    L.showTime+=dt;
+    if(L.showTime>=135 && d2>35*35) this.moveStage(g,L);
+    if(d2<40*40) {
+      if(d2<13*13 && !p.vehicle && !g.pop && g.time>=(L.nextShow||0))
+        BurnsPopups.begin(g,BurnsPopups.show,q);
+      L.spark-=dt;
+      if(L.spark<=0) {
+        L.spark=burnsCalm()?2:1;
+        const a=g.time*1.6;
+        g.fx.burst(q.x+Math.sin(a)*4,3,q.z+Math.cos(a)*4,'spark',burnsCalm()?3:10,['#ff9c37','#69dcff','#ff66dc'][L.stage]);
+        if(d2<15*15) burnsSfx('pick',{vol:.12,pitch:[.75,.89,1,1.33][Math.floor(g.time)%4]});
+      }
+    }
+    const event=L.play;
+    if(event) {
+      event.left-=dt;event.beat-=dt;
+      const a=this.secrets[event.id];
+      if(event.left<=0 || (p.x-a.x)**2+(p.z-a.z)**2>45*45) L.play=null;
+      else if(event.beat<=0) {
+        event.beat=event.id===2?.26:.52;
+        const i=event.n++%8;
+        burnsSfx(event.id===2 && i%2===0?'bump':'pick',{pitch:[1,1.25,1.5,2,1.67,1.5,1.25,.75][i],vol:.37});
+        if(!burnsCalm() && i%2===0) g.fx.ring(a.x,1,a.z,5,this.colors[event.id],.85);
+        g.fx.burst(a.x,4,a.z,'spark',6,['#8af8ee','#ffbc5a','#ff65af'][event.id]);
+      }
+    }
+    if((L.tick-=dt)<=0) {
+      L.tick=1;
+      for(const a of this.secrets) {
+        const r=(p.x-a.x)**2+(p.z-a.z)**2;
+        if(r<75**2 && r>8**2 && !BW17.decorOwned(a.gift))
+          burnsSfx('pick',{pitch:.8+Math.min(1,1-r/75**2),vol:.28*(1-r/75**2)});
+      }
+      const pin=g.journalPin;
+      if(pin?.def && (p.x-pin.x)**2+(p.z-pin.z)**2<9) this.route(g,pin);
+    }
+  },
+  sky(g,L,dt,free) {
+    // Each return to a different story day starts at its authored light. After
+    // a minute of free play the sky rolls on, independent of the story clock.
+    if(free) {
+      L.age+=dt;
+      if(L.age>60) {
+        const key=this.clock[L.phase], next=this.clock[(L.phase+1)%4];
+        if(!L.blend) {
+          // Start at the actual mixed palette, including custom story skies.
+          const A=BurnsEnv.resolve(g.palA), B=BurnsEnv.resolve(g.palB||g.palA), t=g.tod;
+          const init={};
+          for(const k of Object.keys(A)) {
+            const a=typeof A[k]==='string'?burnsRGBf(A[k]):A[k];
+            const b=typeof B[k]==='string'?burnsRGBf(B[k]):B[k];
+            if(Array.isArray(a)&&b) init[k]=a.map((v,i)=>lerp(v,b[i],t));
+            else if(typeof a==='number') init[k]=lerp(a,b??a,t);
+          }
+          L.blend=init;
+        }
+        const length=[155,88,156,79][L.phase];
+        L.skyTime+=dt;
+        g.palA=L.blend===true?key:L.blend;g.palB=next;
+        const t=clamp(L.skyTime/length,0,1);
+        g.tod=t*t*(3-2*t);
+        if(t>=1) { L.phase=(L.phase+1)%4; L.skyTime=0;L.blend=true; }
+      }
+      const before=L.weather;
+      L.weather=(before+dt)%210;
+      if(before<123 && L.weather>=123 && !g.banners.length) g.toast('WIND PICKING UP  ·  DUST IN 22s');
+    }
+    const t=L.weather, density=free?clamp(Math.min((t-145)/15,(193-t)/22),0,1):0;
+    L.dust=BurnsM.damp(L.dust,density*(burnsCalm()?.34:1),free?.85:3,dt);
+  },
+  weather(g,env) {
+    const L=BURNS_OW.state.life,k=L.dust;
+    if(k<.001) return;
+    // Match the dust to available light so the storm does not bleach the night.
+    const day=clamp(env.sunDir[1]*3+.45,.17,1);
+    for(let i=0;i<3;i++) {
+      const tint=[.94,.71,.49][i]*day;
+      env.hor[i]=lerp(env.hor[i],tint,k*.85);
+      env.fogCol[i]=lerp(env.fogCol[i],tint,k*.84);
+      env.zen[i]=lerp(env.zen[i],tint,k*.35);
+      env.keyCol[i]*=1-.42*k;
+    }
+    env.fogD+=.047*k;env.fogMax=lerp(env.fogMax,.99,k);
+    env.haze=lerp(env.haze,1,k);env.clouds=lerp(env.clouds,1,k);
+    env.stars*=1-k;env.cloudSpeed+=.017*k;
+  },
+  sprites(g,R) {
+    const S=BURNS_OW.state,L=S.life,sp=BURNS_SPRITES.R,p=g.player;
+    if(L.dust>.02) {
+      const t=g.time*(burnsCalm()?.75:4.8),cam=g.cam;
+      for(let i=0;i<9;i++) {
+        const x=(t+19*i)%50-25, z=Math.sin(i*7)*18;
+        R.bbs.bb(cam.x+x,.85+i%4,cam.z+z,17,6,sp.puff, R.night>.4?[.36,.27,.38]:[.95,.76,.52],.26*L.dust,false);
+      }
+    }
+    const q=this.shows[L.stage],t=g.time;
+    if((q.x-p.x)**2+(q.z-p.z)**2<125**2) {
+      const c=this.colors[L.stage];
+      R.flat.flat(q.x,.08,q.z,16,16,0,sp.ring,c,.86,true);
+      for(let i=0;i<5;i++) {
+        const a=TAU*i/5+t*.42,x=q.x+Math.cos(a)*5,z=q.z+Math.sin(a)*5;
+        const h=1.5+Math.sin(a*3+t)*.65;
+        R.bbs.bb(x,h,z,1.4,2,L.stage===0?sp.flame:sp.glow,c,.95,true);
+        R.bbs.bb(x,5,z,.5,10,sp.beam,c,.32,true);
+        if(L.stage===1) R.flat.flat(x,h,z,2.5,2.5,t,sp.ring,c,.9,true);
+      }
+    }
+    const event=L.play;
+    for(let i=0;i<this.secrets.length;i++) {
+      const a=this.secrets[i],d=(p.x-a.x)**2+(p.z-a.z)**2;
+      if(d>135**2)continue;
+      const active=event?.id===i, c=this.colors[(i+1)%3];
+      R.bbs.bb(a.x,i===2?11:4.8,a.z,active?9:4,active?9:4,sp.glow,c,.7,true);
+      if(!active)continue;
+      for(let j=0;j<12;j++) {
+        const angle=t*1.6+j*TAU/12,r=3+Math.sin(j+t)*.9;
+        R.bbs.bb(a.x+Math.sin(angle)*r,2+Math.sin(t*2+j),a.z+Math.cos(angle)*r,.55,4,sp.beam,c,.68,true);
+      }
+    }
+  }
+};
+if(typeof window!=='undefined') Object.assign(window.BRADY_BURNS,{BurnsCityLife});
+
 /* ---- 41_burns_dj.js ---- */
 /* ============================================================
    BRADY GOES TO BURNING MAN — BurnsDJ: the shared DJ-decks minigame (two decks and a mixer)
@@ -28467,7 +29083,7 @@ const BurnsNav = {
       if (q.side || (q.mission && M.get(q.mission)?.def.side)) { if (!side) side = q; }
       else if (!main) main = q;
     }
-    if (g.sidePin && M) {
+    if (g.sidePin && M && !(g.worldId===500 && BURNS_OW.state?.race?.on)) {
       const pin = BurnsOutings.pin(g,M.get(g.sidePin));
       if (!pin) g.sidePin = null;
       else if (side?.label !== 'BURN TOKEN' && !(g.boss && g.boss.active && !g.boss.defeated)) {
@@ -28484,6 +29100,11 @@ const BurnsNav = {
       }
       if (!active) side = this.nextSide(g);
       if (side) all.push(side);
+    }
+    if (g.journalPin && !BurnsOutings.busy(g) && side?.label !== 'BURN TOKEN') {
+      const t=g.journalPin;
+      side={x:t.x,y:t.y||0,z:t.z,side:true,label:t.name||t.def?.name||'WHALE PROCESSION'};
+      all.unshift(side);
     }
     // Keep the first suggestion of each category above alternative stops on the map.
     for (const q of all) {
@@ -28592,7 +29213,7 @@ const BurnsNav = {
       if (v.rider && Math.abs(v.speed) > 9) for (let i = 1; i < 6; i++) { const q = this.onBike(v, 0, 0.5, -0.5 - i * 0.55); R.bbs.bb(q[0], q[1], q[2], 0.35, 0.35, S.glow, BURNS_NAV.col, (1 - i / 6) * 0.35, true); }
     }
     g.navArrow = g.navQuestArrow = null;
-    if (!g.navGuide || g.cine || g.dialog.open || g.state !== 'play') return;
+    if (g.paused || g.shotPending || !g.navGuide || g.cine || g.dialog.open || g.state !== 'play') return;
     if (g.navMain) this.drawRoute(g, R, g.navMain, null);
     if (g.navQuest) this.drawRoute(g, R, g.navQuest, g.navMain && g.navMain.arrow);
     g.navArrow = g.navGuide.arrow;
@@ -28934,6 +29555,7 @@ const BurnsOutings = {
   },
   select(g,m) {
     if (!this.giver(g,m)) return;
+    g.journalPin = null;
     g.sidePin = g.sidePin === m.id ? null : m.id;
     g.navTT = 0;
     g.closePause();
@@ -29047,12 +29669,17 @@ const BurnsRetry = {
 
 // Look for short optional encounters on existing streets and open playa.
 const BurnsPopups = {
+  show: { title:'LIVE SHOW', col:'#ffcf62', light:[1,.38,.12], radius:8, goal:3, prize:15 },
   party: { title:'SPIN PARTY', col:'#ff97df', light:[1,.17,.65], radius:8, goal:3, prize:8 },
   parade: { title:'ART CAR PARADE', col:'#7fffea', light:[.08,1,.73], radius:12, goal:8, prize:10 },
   trail: { title:'DUST GOLD', col:'#ffdc65', light:[1,.66,.12], radius:3.5, goal:3, prize:12 },
   speed(p) { return p.vehicle ? Math.abs(p.vehicle.speed) : Math.hypot(p.vx,p.vz); },
   find(g) {
     const p = g.player, s = BURNS_OW.state;
+    // Do not turn the live show's dancers into a generic Spin Party
+    // as the player approaches the outer edge of the stage.
+    const stage = s.life && BurnsCityLife.shows[s.life.stage];
+    if (stage && (stage.x-p.x)**2+(stage.z-p.z)**2 < 23*23) return;
     let near = null, d2 = 23*23;
     for (let k=0;k<2;k++) {
       const cars = k ? s.cruise : s.cars;
@@ -29092,6 +29719,7 @@ const BurnsPopups = {
     this.begin(g,this.trail,path[0],path);
   },
   begin(g,kind,anchor,path) {
+    if(kind===this.show) BURNS_OW.state.life.nextShow=g.time+27;
     g.pop = {kind,anchor,path,spin:g.player.spinId,score:0,life:24,away:0,close:false};
   },
   update(g,dt) {
@@ -29112,7 +29740,7 @@ const BurnsPopups = {
     if (k===this.parade) {
       if (e.close && (p.platform === a || this.speed(p)>1)) { e.away=0; e.score+=dt; }
       else if ((e.away+=dt)>1.5) e.score=Math.max(0,e.score-dt);
-    } else if (k===this.party) {
+    } else if (k===this.party || k===this.show) {
       if (p.spinId !== e.spin && e.close && !p.vehicle) e.score++;
       e.spin=p.spinId;
     } else if (e.close) {
@@ -29122,9 +29750,14 @@ const BurnsPopups = {
     if (e.score>=k.goal) {
       g.pop=null; g.nextPop=g.time+55;
       g.addGlow(k.prize); g.saveRun();
+      if(k===this.show) {
+        BURNS_OW.state.life.nextShow=g.nextPop;
+        if(!BW17.decorOwned('marquee')) BW17.giveDecor(g,'marquee');
+      }
+      if(g.journalPin===e.anchor) BurnsCityLife.route(g,e.anchor);
       if (!burnsCalm()) g.fx.confetti(p.x,p.y+2,p.z,24);
       burnsSfx('gift',null,'pick');
-      g.banner(k.title,'+'+k.prize+' GLOW  ·  '+(k===this.parade?'You kept up with the crew!':k===this.party?'The floor is yours!':'Clean sweep!'), {small:true,col:k.col});
+      g.banner(k.title,'+'+k.prize+' GLOW  ·  '+(k===this.parade?'You kept up with the crew!':(k===this.party||k===this.show)?'The floor is yours!':'Clean sweep!'), {small:true,col:k.col});
       return;
     }
     if (k!==this.parade && old!==e.score) {
@@ -29151,7 +29784,7 @@ const BurnsPopups = {
     const e=g.pop;
     if (!e || g.cine || g.dialog.open || g.banners.length || g.toasts.length) return;
     const k=e.kind, count=Math.floor(e.score), secs=Math.ceil(e.life);
-    const task=k===this.parade?'MOVE WITH IT':k===this.party?(e.close?'SPIN':'ENTER RING'):'HIT RINGS';
+    const task=k===this.parade?'MOVE WITH IT':(k===this.party||k===this.show)?(e.close?'SPIN':'ENTER RING'):'HIT RINGS';
     const label=task+'  '+count+'/'+k.goal+(k===this.parade?'s':'')+'   ·   '+secs+'s';
     const w=Math.min(234,W-(W<530?142:280)), x=W/2, y=Math.max(g.topStack || 0,S.t+12)+9;
     BurnsUI.pill(ctx,x-w/2,y,w,46,'rgba(17,9,34,.9)',k.col);
@@ -29162,6 +29795,142 @@ const BurnsPopups = {
   }
 };
 if (typeof window !== 'undefined') Object.assign(window.BRADY_BURNS,{BurnsOutings,BurnsRetry,BurnsPopups});
+
+/* ---- 41_burns_racing.js ---- */
+// Round the Man. Two pacers and a sampled best run share the city renderer.
+// Their lanes are non-solid so a rival can never pin the player against a gate.
+const BurnsRacing = {
+  build(api,S) {
+    S.pacers=['jelly_jolt','glitterfin'].map((stem,i)=>{
+      const c=BurnsArtCars.mover(api,stem,{driver:true});
+      c.mv.noCollide=true; c.mv.visible=false;
+      return {mv:c.mv,lap:i?83:68,lane:i?171:160};
+    });
+    // A wire silhouette with a spine and fins. Negative space keeps the road visible.
+    S.echo=api.mover(m=>{
+      const beam=(a,b)=>m.limb(...a,...b,.036,.036,{seg:4});
+      m.color('#5efaff',1);
+      for (const d of [-1,1]) {
+        const line=[[0,.7,2.4],[d*1.24,.6,1.4],[d*1.22,.65,-1.9],[0,.8,-2.3],[0,1.25,-.8],[d*.8,1.32,.6],[0,.7,2.4]];
+        for(let i=1;i<line.length;i++) beam(line[i-1],line[i]);
+        beam([d*1.22,.65,-1.9],[d*1.6,1.7,-2.3]);
+        beam([d*1.6,1.7,-2.3],[0,1.25,-.8]);
+        for (const z of [-1.35,1.25]) {
+          for(let j=0;j<8;j++) {
+            const at=a=>[d*1.27,.46+.43*Math.sin(a),z+.43*Math.cos(a)];
+            beam(at(j*TAU/8),at((j+1)*TAU/8));
+          }
+        }
+      }
+      m.emissive(0); return {cols:[]};
+    });
+    S.echo.noCollide=true; S.echo.visible=false;
+    for(const i of [2,5,8]) {
+      const q=S.gates[i];
+      q.cut={x:q.x*.81,z:q.z*.81};
+    }
+  },
+  // Rotate the chassis into a hard turn, letting the wheels slide for a moment.
+  // Releasing the stick, dismounting or hitting a wall cancels the slide.
+  slide(car,p,dt,turn,mag) {
+    const r=BURNS_OW.state.race;
+    if (!r?.on || !r.started) return car.yaw;
+    const fast=car.speed>8 && mag>.65, rate=turn/Math.max(dt,.0001);
+    const target=fast && Math.abs(rate)>1.4 ? clamp(rate*.12,-.33,.33) : 0;
+    r.slip=BurnsM.damp(r.slip||0,target,target?10:7,dt);
+    if (fast && Math.abs(r.slip)>.14) {
+      r.slide=(r.slide||0)+dt;
+      if ((r.dust=(r.dust||0)-dt)<=0) {
+        r.dust=.11; car.g.fx.dust(car.x-1.9*Math.sin(car.yaw),car.y+.2,car.z-1.9*Math.cos(car.yaw),2);
+      }
+    } else if (r.slide) {
+      if (fast && r.slide>.17 && !r.boost) { r.boost=.95; burnsSfx('pick',{pitch:1.35,vol:.32}); }
+      r.slide=0;
+    }
+    if(r.boost>0) {
+      r.boost=Math.max(0,r.boost-dt);
+      if(fast) car.speed=Math.min(car.maxSpeed*1.21,car.speed+dt*10);
+    }
+    return car.yaw-r.slip;
+  },
+  resetDrift() {
+    const r=BURNS_OW.state?.race;
+    if(r) r.slide=r.slip=r.boost=0;
+  },
+  gate(g,r,cut) {
+    if (!r.trace) {
+      r.trace=[]; r.splits=[];
+      const best=BurnsSave.flag(500,'pace');
+      if(best?.v===1 && Array.isArray(best.path) && best.path.length<=2412 && best.path.length%3===0 &&
+        best.path.every(Number.isFinite) && Array.isArray(best.splits) && best.splits.length===10 && best.splits.every(Number.isFinite)) r.ghost=best;
+      this.sample(g,r);
+    }
+    if(cut) {
+      r.boost=1.65;
+      g.fx.ring(g.player.x,1,g.player.z,5,[1,.3,.7],.6);
+      g.toast('INSIDE LINE  ·  TURBO');
+    }
+    r.splits.push(Math.round(r.t*100));
+    if(r.ghost && r.next>0) {
+      const gap=r.t-r.ghost.splits[r.next]*.01;
+      r.delta=(gap>0?'+':'')+gap.toFixed(1)+'s vs best';
+    }
+  },
+  sample(g,r) {
+    const car=g.player.vehicle;
+    if(!car || r.trace.length>=2412) return;
+    r.trace.push(Math.round(car.x*10),Math.round(car.z*10),Math.round(BurnsM.wrap(car.yaw)*100));
+  },
+  finish(r) {
+    // Existing players can have a faster pre-update time without a trace.
+    // Track the best clean recording independently of the all-time clock.
+    if(r.trace?.length>=6 && r.splits?.length===10 && !r.broken &&
+        (!r.ghost || r.splits[9]<r.ghost.splits[9]))
+      BurnsSave.flag(500,'pace',{v:1,path:r.trace,splits:r.splits});
+  },
+  tick(g,S) {
+    const r=S.race, on=r?.on && r.started;
+    S.echo.visible=false;
+    for (const driver of S.pacers) {
+      const mv=driver.mv;
+      mv.visible=!!on && r.t<driver.lap;
+      if(!mv.visible) continue;
+      const f=r.t/driver.lap;
+      const a=f*9*TAU/10+.026*Math.sin(f*6*TAU);
+      const radius=driver.lane-4*Math.sin(f*9*Math.PI)**2;
+      mv.x=Math.sin(a)*radius; mv.z=Math.cos(a)*radius; mv.yaw=a+Math.PI/2;
+    }
+    if(!on || !r.trace) return;
+    const p=g.player;
+    if(p.vehicle?.kind!=='car') {r.broken=true; this.resetDrift();}
+    else if(!r.broken && r.t*8>=r.trace.length/3) this.sample(g,r);
+    const path=r.ghost?.path;
+    if (!path) return;
+    const n=r.t*8, j=Math.floor(n)*3, t=n%1;
+    if(j+5>=path.length) return;
+    const mv=S.echo;
+    mv.x=lerp(path[j],path[j+3],t)*.1; mv.z=lerp(path[j+1],path[j+4],t)*.1;
+    mv.yaw=path[j+2]*.01+BurnsM.wrap((path[j+5]-path[j+2])*.01)*t;
+    const d=(mv.x-p.x)**2+(mv.z-p.z)**2;
+    mv.visible=d>16 && d<14400;
+  },
+  rank(g,r) {
+    const a=Math.atan2(g.player.x,g.player.z);
+    const step=TAU/10;
+    const place=clamp((a<-.35?a+TAU:a)/step,r.next-1,r.next);
+    let n=1;
+    for(const driver of BURNS_OW.state.pacers) {
+      const f=r.t/driver.lap;
+      if(f>=1 || f*9+.026*Math.sin(f*6*TAU)/step>place) n++;
+    }
+    return n;
+  },
+  status(g,r) {
+    const info=r.boost>0?'TURBO':r.slide>.06?'DRIFT':BURNS_OW.state.gates[r.next]?.cut?'PINK SHORTCUT':r.delta || (r.ghost?'CYAN = BEST':'');
+    return this.rank(g,r)+'/3'+(info?'   ·   '+info:'');
+  }
+};
+if(typeof window!=='undefined') Object.assign(window.BRADY_BURNS,{BurnsRacing});
 
 /* ---- 42_burns_a_bossgate.js ---- */
 /* ============================================================
@@ -29877,6 +30646,7 @@ BurnsWorlds.register({
     // the city's people, missions and mini-games (42_burns_ow_life.js), and other worlds' quests placed in the city
     try { if (BurnsOW.buildLife) BurnsOW.buildLife(api, g); } catch (e) { console.error('ow life', e); }
     try { if (BurnsOW.buildQuests) BurnsOW.buildQuests(api, g); } catch (e) { console.error('ow quests', e); }
+    BurnsCityLife.build(g,api,S);
     // where Brady starts: Gate Road the first time, afterwards wherever he was
     const sv = BurnsSave.get(), ow = sv.ow;
     if (ow && ow.x !== undefined && !g.opts.fresh && !g.opts.spawn) g.opts.spawn = { x: ow.x, y: ow.y || 0, z: ow.z, yaw: ow.yaw || 0 };
@@ -29946,13 +30716,13 @@ BurnsWorlds.register({
     if (g.tiles) g.tiles.prime(x, z, 160);
     g.banner(P.name.toUpperCase(), BurnsWorlds.day(w) || '', { col: '#ffd84a', small: true });
   },
-  update(g, dt) { BurnsOW.update(g, dt); if (BurnsOW.updateGames) BurnsOW.updateGames(g, dt); if (BurnsOW.questHook) BurnsOW.questHook('update', g, dt); BurnsPopups.update(g, dt); },
+  update(g, dt) { BurnsOW.update(g, dt); if (BurnsOW.updateGames) BurnsOW.updateGames(g, dt); if (BurnsOW.questHook) BurnsOW.questHook('update', g, dt); BurnsCityLife.step(g,dt); BurnsPopups.update(g, dt); },
   // an open world needs to see far: thinner fog than the small worlds (and thinner still from up high)
-  env(g, env) { const k = g.cam && g.cam.y > 12 ? 0.32 : 0.55; env.fogD *= k; const M = BURNS_OW.state && BURNS_OW.state.man; if (M) BurnsManModel.light(g, M.x, M.y, M.z, M.scale); },
+  env(g, env) { const k = g.cam && g.cam.y > 12 ? 0.32 : 0.55; env.fogD *= k; BurnsCityLife.weather(g,env); const M = BURNS_OW.state && BURNS_OW.state.man; if (M) BurnsManModel.light(g, M.x, M.y, M.z, M.scale); },
   drawSkinned(g, R) { BurnsOW.drawMan(g, R); if (BurnsOW.drawGamesSkinned) BurnsOW.drawGamesSkinned(g, R); },
   onRespawn(g) { if (BurnsOW.bungeeOn && BurnsOW.bungeeOn(g)) BW11Dome.abort(g); },
   drawShadows(g, R) { BurnsOW.drawMan(g, R); },
-  drawSprites(g, R) { BurnsOW.drawSprites(g, R); if (BurnsOW.drawGames) BurnsOW.drawGames(g, R); if (BurnsOW.questHook) BurnsOW.questHook('drawSprites', g, R); BurnsPopups.draw(g, R); },
+  drawSprites(g, R) { BurnsOW.drawSprites(g, R); if (BurnsOW.drawGames) BurnsOW.drawGames(g, R); if (BurnsOW.questHook) BurnsOW.questHook('drawSprites', g, R); BurnsPopups.draw(g, R); BurnsCityLife.sprites(g,R); },
   drawHUD(ctx, g, W, H, S) { if (BurnsOW.drawGamesHUD) BurnsOW.drawGamesHUD(ctx, g, W, H, S); if (BurnsOW.questHook) BurnsOW.questHook('drawHUD', ctx, g, W, H, S); BurnsPopups.hud(ctx, g, W, H, S); }
 });
 
@@ -30140,6 +30910,8 @@ Object.assign(BurnsOW, {
     const key = pal.join('|');
     if (BURNS_OW.state.palKey !== key) {
       BURNS_OW.state.palKey = key;
+      const L=BURNS_OW.state.life, start=pal[2]>.5 && pal[1]?pal[1]:pal[0];
+      L.phase=Math.max(0,BurnsCityLife.clock.indexOf(start)); L.age=L.skyTime=0;L.blend=null;
       g.palA = pal[0]; g.palB = pal[1]; g.tod = pal[2]; g.todTarget = null;
       if (!first && nx) g.dayCard();
     }
@@ -30417,6 +31189,7 @@ BurnsOW.buildLife = function (api, g) {
     api.npc({ id: 'owAuntie', x: p[0] + 3, z: p[1] + 2, type: 'burner', seed: 23, name: 'AUNTIE THUNDER', behavior: 'idle', talk: (gg, a) => BurnsOW.boutTalk(gg, a) }); }
   // the race gates around the Man
   S.gates = []; for (let k = 0; k < 10; k++) { const a = (6 - k * 1.2) * Math.PI / 6; S.gates.push({ x: Math.sin(a) * 165, z: -Math.cos(a) * 165 }); }
+  BurnsRacing.build(api,S);
   // crowds: people dancing on the camps' floors and hanging out on the Esplanade (instanced, a few shared poses)
   BurnsOW.buildCrowds(api, g);
 };
@@ -30434,6 +31207,7 @@ BurnsOW.buildCrowds = function (api, g) {
 
 /* ---------------- missions at runtime ---------------- */
 BurnsOW.takePhoto = function (g, P) {
+  g.shotPending=P.label.replace('PHOTO: ','');
   BurnsSave.flag(BURNS_OW.ID, 'photo:' + P.id, true);
   g.screenFlash('#ffffff', 0.9); burnsSfx('camera_flash', { vol: 0.7 });
   const n = BURNS_OW.state.photos.filter(q => BurnsSave.flag(BURNS_OW.ID, 'photo:' + q.id)).length;
@@ -30467,7 +31241,7 @@ BurnsOW.raceTalk = function (g, a) {
   const R = BURNS_OW.state.race;
   if (R && R.on) { g.say(a, ['GO GO GO! Follow the gates!']); return; }
   BurnsRetry.warmCar(BURNS_OW.state.raceCar);
-  g.say(a, ['Wanna race the art car around the Man?', 'Every gate, under a minute forty. Hop in the green one and drive through the first gate!'], () => {
+  g.say(a, ['Wanna race the art car around the Man?', 'Green car. Beat the clock through ten gates. Pink gates cut inside. Steer hard at speed, then straighten for a boost. Drive through the first gate!'], () => {
     if (g.missions.state('owRace') === 'available') { g.missions.start('owRace'); g.missions.track('owRace'); }
     BURNS_OW.state.race = { on: true, next: 0, t: 0, started: false };
     g.banner('ROUND THE MAN', 'Drive the art car through the glowing gates', { col: '#7aff5a', small: true });
@@ -30539,14 +31313,18 @@ BurnsOW.updateGames = function (g, dt) {
     const G = S.gates[R.next], inCar = p.vehicle && p.vehicle.kind === 'car';
     if (R.started) R.t += dt;
     if (inCar) R.car = p.vehicle;
+    const inside=G?.cut && Math.hypot(p.x-G.cut.x,p.z-G.cut.z)<6;
     if (R.t > 100) BurnsRetry.race(g,R,'Time up! Beat 1:40 through all ten gates.');
-    else if (G && inCar && Math.hypot(p.x - G.x, p.z - G.z) < 10) {
+    else if (G && inCar && (inside || Math.hypot(p.x - G.x, p.z - G.z) < 10)) {
       if (!R.started) { R.started = true; R.t = 0; burnsSfx('select'); g.toast('GO!'); }
       else burnsSfx('pick', { vol: 0.6 });
+      BurnsRacing.gate(g,R,inside);
       R.next++; g.navTT = 0;
       if (R.next >= S.gates.length) {   // back at the first gate: finish
         R.on = false; const best = BurnsSave.flag(O.ID, 'raceBest'), t = Math.round(R.t * 10) / 10;
         if (!best || t < best) BurnsSave.flag(O.ID, 'raceBest', t);
+        BurnsRacing.finish(R);
+        g.toast('FINISH  ·  '+BurnsRacing.rank(g,R)+'/3');
         g.banner(!best || t < best ? 'PERSONAL BEST!' : 'FINISH!', t.toFixed(1)+' s'+(best ? ' (best '+Math.min(best,t).toFixed(1)+' s)' : ''), { col:'#7aff5a' });
         if (g.missions.state('owRace') === 'active') g.missions.complete('owRace', { x: p.x, y: p.y + 2, z: p.z });
         else { g.glow += 5; g.toast('+5 GLOW'); }
@@ -30555,6 +31333,7 @@ BurnsOW.updateGames = function (g, dt) {
     R.out = inCar ? 0 : (R.out || 0) + dt;
     if (R.on && R.out > (R.started ? 8 : 60)) BurnsRetry.race(g,R,'Out of the car. Get back on the grid!');
   }
+  if (R) BurnsRacing.tick(g,S);
   // Thunderdome bout (defeated challengers bow out after a moment)
   const B = S.bout;
   if (B && B.gone) { for (const q of B.gone) { q.t -= dt; if (q.t <= 0 && !q.a.removed) g.removeActor(q.a); } B.gone = B.gone.filter(q => q.t > 0); }
@@ -30584,9 +31363,10 @@ BurnsOW.drawGamesHUD = function (ctx, g, W, H, S) {
     const text = !driving ? 'GET IN THE CAR'+(R.started?'  ·  '+clock:'') :
       R.started ? progress+'   ·   '+clock+' LEFT' : 'DRIVE THROUGH GATE 1';
     const y = (g.topStack || 60) + g.toasts.length*28 + 6;
-    const w = Math.min(224,W-140), col = R.t > 85 ? '#ffd84a' : '#92ff80';
+    const w = Math.min(324,W-100), col = R.t > 85 ? '#ffd84a' : '#92ff80';
     BurnsUI.pill(ctx,(W-w)/2,y,w,30,'rgba(10,6,24,.88)',col);
-    BurnsUI.text(ctx,text,W/2,y+15,BurnsUI.fitSize(ctx,text,13,w-16,true),col,{ui:true,stroke:false});
+    const line=driving && R.started ? BurnsRacing.status(g,R)+'   |   '+(R.next+1)+'/10   ·   '+clock : text;
+    BurnsUI.text(ctx,line,W/2,y+15,BurnsUI.fitSize(ctx,line,13,w-16,true),col,{ui:true,stroke:false});
   }
   if (B && B.on) BurnsUI.text(ctx, `THUNDERDOME  ROUND ${Math.min(3, B.round + 1)}/3`, W / 2, (g.topStack || 60) + 18, 15, '#ffb060', { glow: '#ff5a1a' });
   if (BurnsOW.bungeeOn(g)) BW11Dome.hud(ctx, g, g.lastFdt || 0.016);
@@ -30599,6 +31379,11 @@ BurnsOW.drawGames = function (g, R) {
   const t = g.time;
   O.state.gates.forEach((G, i) => {
     const next = i === Rc.next, done = i < Rc.next, col = done ? [0.4, 0.4, 0.5] : next ? [0.5, 1, 0.5] : [1, 0.85, 0.35];
+    if (G.cut && next) {
+      const C=G.cut, tint=[1,.17,.58];
+      R.flat.flat(C.x,.09,C.z,12,12,t*.4,SP.ring,tint,.95,true);
+      for (const s of [-1,1]) R.bbs.bb(C.x+s*C.x*.04,4,C.z+s*C.z*.04,2,8,SP.beam,tint,.85,true);
+    }
     R.flat.flat(G.x, 0.08, G.z, 18, 18, t * 0.5, SP.ring, col, next ? 0.9 : 0.4, true);
     for (const s of [-1, 1]) { const a = Math.atan2(G.x, -G.z) + Math.PI / 2, px = G.x + Math.sin(a) * 9 * s, pz = G.z - Math.cos(a) * 9 * s; R.bbs.bb(px, 3, pz, 1.4, 6, SP.beam, col, next ? 0.9 : 0.35, true); }
   });
@@ -30706,6 +31491,12 @@ const BURNS_OW_EBIKE = { after: 8, giverPlace: 8, charger: '3:00 Plaza', charger
   // have no spot of their own), then the next story place
   D.guide = function (g) {
     const out = [], M = g.missions;
+    // Race again after completion without re-opening the quest. While on
+    // the clock the car or next gate takes precedence over loose tokens.
+    if (O.state?.race?.on) {
+      const target=M.get('owRace')?.def.guide(g);
+      if(target) return [Object.assign(target,{mission:'owRace',side:true})];
+    }
     BurnsNav.looseTokens(g, out);
     const tr = M.tracked && M.get(M.tracked), act = M.active(), order = [];
     if (tr && tr.state === 'active') order.push(tr);
@@ -38322,6 +39113,63 @@ BW17.B.decor = function (api, t) {
   put('pirate', -1.25, t.r - 0.55, m => { m.color('#6a4a2a'); m.limb(0, 0, 0, 0, 3.2, 0, 0.04, 0.03, { seg: 5 }); m.color('#1a1a20'); m.roundBox(0.45, 2.85, 0, 0.9, 0.6, 0.02, 0.01); m.color('#f4f4f0', 0.2); m.ball(0.45, 2.9, 0.02, 0.1, { seg: 8, rings: 5 }); m.roundBox(0.45, 2.72, 0.02, 0.26, 0.05, 0.01, 0.01); m.emissive(0); return { cols: [] }; });
   // a disco ball hanging over the door
   put('disco', 0, t.r - 0.2, m => { m.color('#3a3a40'); m.limb(0, 2.25, 0, 0, 2.7, 0, 0.01, 0.01, { seg: 3 }); m.color('#e8eef8', 0.3).shine(3); m.ball(0, 2.05, 0, 0.22, { seg: 12, rings: 8, uv: BURNS_ATLAS.pattern('disco') }); m.emissive(0); m.shine(0); return { cols: [], lights: [{ x: 0, y: 2.05, z: 0, s: 0.9, c: '#e8f0ff' }] }; });
+  // Keepsakes earned on the open playa. Nothing intersects the walkable door.
+  for (const [i,col] of ['#ffb74a','#56eaff','#ff64dc'].entries()) {
+    put('porch'+i,0,t.r+.24,m=>{
+      m.color(col,1);
+      const lights=[];
+      for(const d of [-1,1]) {
+        m.limb(d*1.35,.05,0,d*1.35,1.35,0,.035,.035,{seg:4});
+        m.ball(d*1.35,1.48,0,.16,{seg:8,rings:4});
+        lights.push({x:d*1.35,y:1.48,z:0,s:1.2,c:col});
+      }
+      return {cols:[],lights};
+    });
+  }
+  put('grove',-1.96,t.r,m=>{
+    m.color('#5ce5ff',.9);
+    for(let i=0;i<5;i++) {
+      const x=(i-2)*.14,h=1.7-.25*Math.abs(i-2);
+      m.limb(x,0,0,x,h,0,.05,.035,{seg:4});
+      m.limb(x,h,0,x,h+.4,0,.12,0,{seg:5});
+    }
+    return {cols:[],lights:[{x:0,y:1.7,z:0,c:'#4fffea',s:1.1}]};
+  });
+  put('sunwheel',0,0,m=>{
+    m.color('#ffbe48',.93);m.push();m.tf(0,0,0,Math.PI/2);
+    m.torus(0,0,0,.46,.052,{seg:18,tseg:4});m.pop();
+    for(let i=0;i<12;i++) {
+      const a=i*TAU/12,x=Math.cos(a),y=Math.sin(a);
+      m.limb(x*.42,y*.42,0,x*.72,y*.72,0,.07,.01,{seg:4});
+    }
+    return {cols:[]};
+  },5.5);
+  put('radio',2.05,t.r+.6,m=>{
+    m.color('#271447');m.box(0,.41,0,.72,.82,.46);
+    m.color('#fc5576',.86);m.limb(.25,.82,0,.44,2.74,0,.023,.018,{seg:4});
+    m.ball(.44,2.74,0,.09,{seg:6,rings:4});
+    for(const y of [.21,.59])m.ball(0,y,.24,.15,{seg:8,rings:4});
+    return {cols:[]};
+  });
+  put('pennants',0,t.r+.48,m=>{
+    for(let i=-4;i<=4;i++) {
+      const x=i*.34,y=2.8+.028*i*i;
+      m.color(BURNS_NEON[i & 3],.6);m.limb(x,y,0,x,y-.33,0,.15,.01,{seg:3});
+      if(i<4) m.limb(x,y,0,x+.34,2.8+.028*(i+1)**2,0,.019,.019,{seg:3});
+    }
+    for(const d of [-1,1])m.limb(1.48*d,0,0,1.48*d,3.3,0,.024,.024,{seg:4});
+    return {cols:[]};
+  });
+  put('marquee',0,t.r+.9,m=>{
+    m.color('#f89345',.75);
+    for(let i=0;i<16;i++) {
+      const point=j=>[1.83*Math.cos(j*Math.PI/16),1.44+1.83*Math.sin(j*Math.PI/16),0];
+      m.limb(...point(i),...point(i+1),.065,.065,{seg:5});
+      m.ball(...point(i),.088,{seg:5,rings:3});
+    }
+    for(const d of [-1,1]) m.limb(1.83*d,0,0,1.83*d,1.44,0,.07,.07,{seg:4});
+    return {cols:[]};
+  });
   // a heart flag from the sunrise set
   put('heartflag', 2.45, t.r - 0.75, m => { m.color('#c8c8d0').shine(2); m.limb(0, 0, 0, 0, 2.8, 0, 0.03, 0.025, { seg: 5 }); m.shine(0); m.color('#ff3b7a', 0.5); const H = []; for (let i = 0; i < 18; i++) { const a = i / 18 * TAU; H.push([16 * Math.pow(Math.sin(a), 3) * 0.02, (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a)) * 0.02]); } H.reverse(); m.push(); m.tf(0.38, 2.45, 0); m.extrude(H, 0.05, { convex: false }); m.pop(); m.emissive(0); return { cols: [], lights: [{ x: 0.38, y: 2.45, z: 0, s: 0.7, c: '#ff5a9a' }] }; });
   // fairy lights round the tipi (from the darkwads)
@@ -38385,7 +39233,13 @@ BW17.giveDecor = function (g, id, quiet) {
   if (!quiet) g.toast('NEW TIPI DECOR: ' + (BW17.DECOR[id] || id).toUpperCase());
 };
 BW17.DECOR = { flamingo: 'Lawn flamingo', pirate: 'Pirate flag', disco: 'Disco ball', heartflag: 'Heart flag', fairy: 'Fairy lights', skates: 'Granny\'s spare skates', idframe: 'Framed Butt ID' };
-BW17.syncDecor = function (g) { const S = BW17.state; if (!S || !S.decor || S.g !== g) return; for (const id in S.decor) S.decor[id].visible = BW17.decorOn(id); };
+Object.assign(BW17.DECOR,BurnsCityLife.gifts);
+BW17.syncDecor = function (g) {
+  const S=BW17.state;
+  if (!S || !S.decor || S.g!==g)return;
+  const tone=BurnsSave.flag(17,'lanternTone')||0;
+  for(const id in S.decor) S.decor[id].visible=id.startsWith('porch')?id==='porch'+tone:BW17.decorOn(id);
+};
 
 /* quest givers offer what they have (one quest: describe + start; several: pick from a list) */
 BW17.offer = function (g, a, ids, fallback) {
@@ -48353,12 +49207,7 @@ BW17.wake = function (g, kind) {
     const j = g.actor('jefr'); if (j) { j.x = L.commonDome[0] + 1.6; j.z = L.commonDome[1] + 6.2; j.yaw = 0; }
   }
 };
-BW17.decorMenu = function (g) {
-  const ids = Object.keys(BW17.DECOR).filter(id => BW17.decorOwned(id));
-  if (!ids.length) { g.toast('NO DECOR YET. SIDE QUESTS PAY IN TRINKETS.'); return; }
-  BW17.choose(g, { who: 'DECORATE', prompt: 'Tap to show or hide:', options: ids.map(id => (BW17.decorOn(id) ? '✓ ' : '· ') + BW17.DECOR[id]).concat(['DONE']), def: ids.length,
-    done(g2, i) { if (i >= ids.length) return; const id = ids[i]; BurnsSave.flag(17, 'decor:' + id, BW17.decorOn(id) ? 'off' : true); BW17.syncDecor(g2); burnsSfx('select'); BW17.after(g2, 0.1, g3 => BW17.decorMenu(g3)); } });
-};
+BW17.decorMenu = function (g) { g.openPause(); BurnsBook.open(g,3); };
 
 /* ---------------- THE MAN'S MEN (the finale) ---------------- */
 BW17.lookoutsIntro = function (g) {
