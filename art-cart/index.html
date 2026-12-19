@@ -18,7 +18,7 @@
 <script>
 // offline support: cache the game after the first visit (needs https, skipped elsewhere)
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js?v=e18c602930').catch(() => {}); });
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js?v=dc8d884306').catch(() => {}); });
 }
 </script>
 <style>
@@ -20428,7 +20428,7 @@ class CartRaceScene {
     this.t += dt; this.stateT += dt; this.time += dt;
     if(this.opts.live && CartLink.step(this))return;
     if (this.state === 'intro') {
-      if (this.stateT > 3.6 || (this.stateT > 0.5 && (Input.taps.length || Input.jumpPressed || Input.actionPressed || Input.uiKey === 'enter'))) { this.state = 'count'; this.stateT = 0; this.countN = 4; this.snapCam = true; Input.setMode('game'); this.layoutControls(); }
+      if ((!this.opts.passPlayer && this.stateT > 3.6) || (this.stateT > 0.5 && (Input.taps.length || Input.jumpPressed || Input.actionPressed || Input.uiKey === 'enter'))) { this.state = 'count'; this.stateT = 0; this.countN = 4; this.snapCam = true; Input.setMode('game'); this.layoutControls(); }
       this.updateWorld(dt, false); return;
     }
     if (this.state === 'count') {
@@ -20633,7 +20633,7 @@ class CartRaceScene {
     // vertical: follow the terrain, leave it at crests and lips, land
     const gh = CartNight.surface(this,k,this.terrain.height(k.x,k.z));
     if (k.bubbleT > 0 || k.carry) { /* positioned by the bubble or the item carrying it */ }
-    else if (k.fly && k.fly.v(this, k, dt)) { /* flying (DRAGON FLIGHT, SKY BREACH, STORM HOVER, SHELL BOUNCE…) */ }
+    else if (k.fly && k.fly.v(this, k, dt, gh)) { /* flight follows the same deck as landing */ }
     else if (this.rules.vertical && this.rules.vertical(this, k, dt, racing)) { /* the arena moved the car (floating, swimming…) */ }
     else if (k.air) {
       k.vy -= this.G * dt; k.y += k.vy * dt; k.airT += dt;
@@ -21340,7 +21340,7 @@ class CartRaceScene {
       const ptsOf = r => this.mode === 'gp' ? CART_POINTS[r - 1] || 0 : 0;
       this.results = order.map(k => ({ id: k.id, name: k.name, car: k.car.name, t: k.finishT, best: k.lapTimes.length ? Math.min(...k.lapTimes) : 0, player: k.player, pts: ptsOf(k.rank), est: !!k.estimated, rank: k.rank }));
       if(this.ab) CartAfterburn.score(this);
-      else {
+      else if(!this.opts.passPlayer) {
       const sv = cartSave(), best = sv.best[this.trackId] || {}, myBestLap = me.lapTimes.length ? Math.min(...me.lapTimes) : 0;
       this.newRecord = { lap: false, total: false };
       if (myBestLap && (!best.lap || myBestLap < best.lap)) { best.lap = +myBestLap.toFixed(3); this.newRecord.lap = true; }
@@ -21350,12 +21350,12 @@ class CartRaceScene {
       Save.save();
       }
     }
-    if (!this.ab && this.raceT > 5 && !me.estimated) {
+    if (!this.ab && !this.opts.passPlayer && this.raceT > 5 && !me.estimated) {
       const p = cartProg(this.carId);
       p.finishes = Math.min(3, (p.finishes | 0) + 1);
       Save.save();
     }
-    CartReplay.save(this);
+    if(!this.opts.passPlayer)CartReplay.save(this);
     this.log('results', { rank: me.rank });
     this.state = 'results'; this.stateT = 0; Input.setMode('ui'); this.layoutControls();
     if (Sound.engine) Sound.engine(false, 0);
@@ -21632,8 +21632,8 @@ function cartCarryStep(s, k, dt) {
 
 /* ---------------- flying cars (k.fly): the vertical half; the item records drive the rest ---------------- */
 // fly = { kind, t, dur, h, up (s to climb), down (s to land) }: rises to h metres over the ground, holds, lands
-function cartFlyV(s, k, dt) {
-  const f = k.fly, gh = s.terrain.height(k.x, k.z), t = f.t;
+function cartFlyV(s, k, dt, gh) {
+  const f = k.fly, t = f.t;
   let h;
   if (f.kind === 'shell') { const p = (t % f.hop) / f.hop; h = f.h * 4 * p * (1 - p); k.y = gh + h; k.vy = f.h * 4 * (1 - 2 * p) / f.hop; k.air = true; k.airT = 0; return true; }
   const up = clamp(t / f.up, 0, 1), down = clamp((f.dur - t) / f.down, 0, 1);
@@ -22272,7 +22272,8 @@ CART_IX_KIND.shell = {
       if (k.player) s.shakeIt(0.3);
     };
     if (hop > r.hops) { r.hops = hop; land(); }
-    if (f.t >= f.dur) { land(); cartFlyEnd(s, k); k.vy = -2; return false; }
+    // The fourth hop already emitted its splat, shockwave and slime.
+    if (f.t >= f.dur) { cartFlyEnd(s, k); k.vy = -2; return false; }
     return true;
   },
   sprites(s, R, r, S, t) { const k = r.owner; if (!k.fly) return; const C = CART_IXC; R.bbs.bb(k.x, k.y + 1.6, k.z, 6.4, 6.4, S.bubble, C.purple, 0.75, false); R.bbs.bb(k.x, k.y + 1.6, k.z, 5.5, 5.5, S.swirl, C.purple, 0.6, true, -t * 8); R.bbs.bb(k.x, k.y + 1.6, k.z, 8, 8, S.glow, C.purple, 0.35, true); },
@@ -23218,6 +23219,7 @@ Object.assign(CartRaceScene.prototype, {
       if (desc) { ctx.font = `600 12px ${FONT_UI}`; const lines = BurnsUI.wrap(ctx, desc, Math.min(520, W - 40)); lines.forEach((ln, i) => BurnsUI.text(ctx, ln, W / 2, y + 54 + i * 16, 12, 'rgba(255,255,255,0.9)', { ui: true, stroke: false })); }
       const vs=this.opts.rival, target=vs||this.bestGhost;
       if(this.ab)CartABUI.label(ctx,this.raceIdx%2?'SKIM A HAZARD FOR A NEAR MISS BOOST':'FOLLOW MINT ARROWS TO DODGE HAZARDS',W/2,H-Math.max(57,insets.b+50),11,W-32,'#8ffff2');
+      else if(this.opts.passPlayer) BurnsUI.text(ctx,vs?'PLAYER 2  ·  BEAT '+cartFmtTime(vs.time):'PLAYER 1  ·  SET THE PACE',W/2,H-Math.max(57,insets.b+50),13,'#8ffff2',{});
       else if(this.cuts.length && !this.opts.live) BurnsUI.text(ctx,target?(vs?'RIVAL TIME  ·  ':'CHASE YOUR GHOST  ·  ')+cartFmtTime(target.time):'HOP THROUGH CYAN GATES FOR A SHORTCUT',W/2,H-Math.max(57,insets.b+50),11,'#8ffff2',{});
       BurnsUI.text(ctx, this.opts.live?'LIVE DUEL  ·  AUTO START':'TAP TO START', W / 2, H - Math.max(30, insets.b + 24), 13, 'rgba(255,255,255,' + (0.5 + 0.5 * Math.sin(t * 5)) + ')', {});
       ctx.restore();
@@ -23402,7 +23404,10 @@ Object.assign(CartRaceScene.prototype, {
     if(this.ab)return CartABUI.buttons(this);
     const P = this.panelRect(), bw = Math.min(160, (P.w - 40) / 3), y = P.y + P.h - 56, cx = P.x + P.w / 2;
     const B = [];
-    if(this.opts.live)B.push({x:cx-bw/2,y,w:bw,h:44,label:'MENU',primary:true,fn:()=>this.leave()});
+    if(this.opts.passPlayer){
+      B.push({x:cx+6,y,w:bw,h:44,label:this.opts.passPlayer===1?'PLAYER 2':'REMATCH',primary:true,fn:()=>CartLink.nextTurn(this)});
+      B.push({x:cx-bw-6,y,w:bw,h:44,label:'MENU',fn:()=>this.leave()});
+    }else if(this.opts.live)B.push({x:cx-bw/2,y,w:bw,h:44,label:'MENU',primary:true,fn:()=>this.leave()});
     else if (this.state === 'trophy') B.push({ x: cx - bw / 2, y, w: bw, h: 44, label: 'MENU', primary: true, fn: () => this.leave() });
     else if (this.mode === 'gp') {
       const last = this.raceIdx >= this.cup.tracks.length - 1;
@@ -23420,7 +23425,8 @@ Object.assign(CartRaceScene.prototype, {
     const P = this.panelRect(), a = clamp(this.stateT * 3, 0, 1);
     ctx.save(); ctx.globalAlpha = a; BurnsUIKit.panel(ctx, P.x, P.y, P.w, P.h);
     const reward = this.earned ? '  ·  +' + this.earned + ' CLUB PTS' : '';
-    if (this.state === 'trophy') {
+    if(this.opts.passPlayer)CartLink.passResults(this,ctx,P);
+    else if (this.state === 'trophy') {
       const pos = this.trophyPos, col = ['#ffd84a', '#dfe6f2', '#ffa65a'][pos - 1] || '#8a7a9a';
       BurnsUIKit.title(ctx, this.cup.name, P.x + P.w / 2, P.y + 34, 24);
       cartTrophyIcon(ctx, P.x + P.w / 2, P.y + P.h * 0.45, Math.min(90, P.h * 0.28), col, this.time);
@@ -23440,7 +23446,7 @@ Object.assign(CartRaceScene.prototype, {
       if (st) { BurnsUI.text(ctx, 'CUP STANDINGS', P.x + P.w * 0.75, P.y + 80 - 2, 11, '#ff9ad8', {}); st.forEach((s, i) => { const y = P.y + 100 + i * 23; if (y > P.y + P.h - 70) return; BurnsUI.text(ctx, (i + 1) + '. ' + (s.player ? 'YOU' : s.car), P.x + P.w / 2 + 14, y, 11, s.player ? '#ffd84a' : '#ffffff', { align: 'left', ui: true }); BurnsUI.text(ctx, s.pts + ' PTS', P.x + P.w - 22, y, 11, '#9affc8', { align: 'right', ui: true }); }); }
     }
     if(this.clubPrize)BurnsUI.text(ctx,'WEEKLY PODIUM  +100',Game.cssW/2,P.y+P.h-69,11,'#79ffdb',{});
-    if(this.opts.rival && this.state==='results'){
+    if(!this.opts.passPlayer && this.opts.rival && this.state==='results'){
       const diff=this.player.finishT-this.opts.rival.time;
       BurnsUI.text(ctx,Math.abs(diff)<.01?'DEAD HEAT':(diff<0?'YOU WON BY ':'GHOST WON BY ')+Math.abs(diff).toFixed(2)+'s',Game.cssW/2,P.y+P.h/2,15,'#79ffdb',{});
     }
@@ -23460,7 +23466,7 @@ Object.assign(CartRaceScene.prototype, {
       { x, y:y0+188, w:bw/2-4, h:40, size:11, label:'NEXT SONG', fn:()=>CartRadio.skip() },
       { x:x+bw/2+4, y:y0+188, w:bw/2-4, h:40, size:11, label:'QUIT TO MENU', fn:()=>this.leave() }
     ];
-    if(this.opts.live)this.pauseBtns=this.pauseBtns.filter(b=>b.label!=='RESTART');
+    if(this.opts.live || this.opts.passPlayer)this.pauseBtns=this.pauseBtns.filter(b=>b.label!=='RESTART');
     this.pauseBtns.focus = 0;
   },
   updatePause() { if (this.guide) { this.guide.update(); return; } const h = BurnsUIKit.hitButtons(this.pauseBtns); if (h) h.fn(); else if (Input.pausePressed || Input.uiKey === 'pause') this.closePause(); },
@@ -30149,7 +30155,7 @@ const CartCareer = {
       if (typeof this.stageWon === 'boolean') this.stageWon = at === 0;   // a final that decides itself (the Man destroyed / burned) follows the forced place
     }
     Sound.setTempoBoost(false);
-    if(!this.ab)CartRecords.finish(this);
+    if(!this.ab && !this.opts.passPlayer)CartRecords.finish(this);
     if (this.run) { CartCareer.result(this); this.buildButtons(); }
   };
   P.buildButtons = function () { if (this.run && this.state === 'results') { this.btns = CartCareer.buttons(this); return; } buttons.call(this); };
@@ -31261,7 +31267,21 @@ CART_OBJECTIVES.royale = {
       // repair kits (they work in the boss fight too)
       for (const o of R.kits) {
         if (!o.alive) { o.t -= dt; if (o.t <= 0) { o.alive = 1; if (s.fx) s.fx.burst(o.gx, 1.2, o.gz, 'star', 8, '#5aff8a'); } continue; }
-        for (const k of K) { if (k.out || k.hp >= k.hpMax - 0.5) continue; const dx = k.x - o.gx, dz = k.z - o.gz; if (dx * dx + dz * dz < 7.3 && Math.abs(k.y - s.terrain.height(o.gx, o.gz)) < 2.5) { o.alive = 0; o.t = 18; cartRoyHeal(s, k, CART_ROY_HEAL.repair, 'repair'); cartSfx('repair', k.player ? 1 : 0.25); break; } }
+        for (const k of K) {
+          if (k.out || k.hp >= k.hpMax - 0.5) continue;
+          const dx = k.x - o.gx, dz = k.z - o.gz;
+          if (dx * dx + dz * dz >= 7.3 || Math.abs(k.y - s.terrain.height(o.gx, o.gz)) >= 2.5) continue;
+          // Do not spend a limited repair on a scratch.
+          const limited = R.phase === 2 && Number.isFinite(R.repairsLeft);
+          if (limited && k.hpMax - k.hp < CART_ROY_HEAL.repair) continue;
+          o.alive = 0; o.t = 18;
+          cartRoyHeal(s, k, CART_ROY_HEAL.repair, 'repair');
+          if (limited && --R.repairsLeft === 0) {
+            for (const kit of R.kits) { kit.alive = 0; kit.t = Infinity; }
+            s.banner('LAST REPAIR', '#ffdc73', 1.5, 'Water bottles still heal');
+          }
+          cartSfx('repair', k.player ? 1 : 0.25); break;
+        }
       }
       if (R.phase === 2) return R.endNow;   // the final's boss fight (its rules drive it)
       // the storm: holds, then closes on the end point
@@ -34712,6 +34732,10 @@ const CART_MAN_ATTACKS = ['stomp', 'sweep', 'embers'];
 function cartManBegin(s, direct) {
   const R = s.roy, B = s.boss, P = s.player;
   R.phase = 2; s.obj.time = 99999; s.opts.phase = 2; s.camKart = null; CART_MAN_CAM.init = false;
+  // Start the showdown with a fresh supply regardless of which kits were
+  // used in the arena. Water bottles remain available throughout.
+  R.repairsLeft = s.pace === CART_PACES[0] ? Infinity : 2;
+  for (const kit of R.kits) { kit.alive = 1; kit.t = 0; }
   // the rivals are gone (in a direct start they poof right away)
   for (const k of s.karts) { if (k.player) continue; if (!k.out) { k.out = true; k.hp = 0; k.outT = 0; k.roy.place = 8; } k.roy.poofed = true; k.hidden = true; k.sunk = true; }
   // the stand-in target: a copy of a rival's record, kept on the plinth edge facing the player
@@ -34719,7 +34743,7 @@ function cartManBegin(s, direct) {
   B.px = Object.assign({}, src, { id: 'man:boss', bossProxy: true, player: false, out: false, hidden: false, sunk: false, slot: 9, car: Object.assign({}, src.car, { id: 'man', name: 'THE MAN', col: '#ff8a2a' }), name: 'THE MAN', item: null, roul: 0, guard: null, roy: null });
   B.active = true; B.hp = B.max; B.st = 'wake'; B.t = 0; B.dur = direct ? 3.0 : 4.2; B.n = 0; B.last = ''; B.ramT = 0;
   P.hp = P.hpMax; P.invT = 3; P.wpn.t = 0; P.item = P.item || 'skymail'; P.roul = 0;
-  s.banner('THE MAN AWAKENS!', '#ff8a3a', 3.0, 'destroy him to win the Battle Royale');
+  s.banner('THE MAN AWAKENS!', '#ff8a3a', 3.0, Number.isFinite(R.repairsLeft) ? 'Two repairs left. Save them for low health.' : 'Destroy him to win the Battle Royale');
   cartSfx('manWake'); s.shakeIt(1);
   s.log('bossStart', { direct: !!direct });
 }
@@ -34944,7 +34968,8 @@ CART_ARENA_RULES.man = {
     // both orientations: under the health panel, at the left (never over the Man, who fills the middle of the view)
     const portrait = H > W, bw = portrait ? Math.max(160, W - Math.max(14, insets.r + 6) - 86 - 22 - left) : Math.min(230, W * 0.3), x = left + 4, y = top + 66, cx = x + bw / 2;
     ctx.save(); ctx.fillStyle = 'rgba(20,6,4,0.6)'; burnsRR(ctx, x - 10, y - 4, bw + 20, 40, 12); ctx.fill(); ctx.restore();
-    BurnsUI.text(ctx, 'THE MAN', cx, y + 7, 13, '#ffb070', { glow: '#ff5a1a' });
+    const kits=s.roy.repairsLeft;
+    BurnsUI.text(ctx, Number.isFinite(kits)?'THE MAN   ·   KITS '+kits:'THE MAN', cx, y + 7, 12, '#ffb070', { glow: '#ff5a1a' });
     cartRoyBar(ctx, x, y + 17, bw, 14, B.hp / B.max, B.st === 'rest' ? '#ffffff' : B.flash > 0 ? '#ffd890' : '#ff6a2a');
     if (B.st === 'rest' && s.state === 'race') BurnsUI.text(ctx, 'WEAK POINT — HIT HIM NOW!', x - 4, y + 52, 12, '#ffffff', { glow: '#ffb020', align: 'left' });
     else if (B.hp < B.max * 0.5 && !B.dead && s.state === 'race') BurnsUI.text(ctx, 'HE\'S ENRAGED', x - 4, y + 50, 11, '#ff8a6a', { ui: true, align: 'left' });
@@ -45552,6 +45577,7 @@ const CartReplay = {
     s.tape=[]; s.nextFrame=0;
     if(s.mode!=='tt') return;
     s.runTape=[];
+    if(s.opts.passPlayer)return;
     try {
       const g=JSON.parse(localStorage.getItem(this.key(s)));
       if(g && Number.isFinite(g.time) && Array.isArray(g.rows) && g.rows.length>1 &&
@@ -46153,7 +46179,7 @@ const CartClub={
     const launch=o=>{P.close();m.start(o);};
     P.button(c.name,()=>this.weekly(m),'Weekly cup  ·  '+(r.lastCup===c.week?'Completed':'100 bonus points'),'primary');
     P.button('Daily race',()=>launch(daily),CART_TRACKS[daily.track].name);
-    P.button('Live duel',()=>CartLink.open(m),'Race a friend online');
+    P.button('Live duel',()=>CartLink.open(m),'Online or pass & play');
     P.button('Ghost exchange',()=>this.ghosts(m),'Save or race a shared run');
     P.button('My garage',()=>CartGarage.open(m),'Parts, lights and outfits');
     P.button('Trophies',()=>{P.close();m.state='records';m.build();},'Medals, voices and haptics');
@@ -46423,7 +46449,7 @@ const CartCombat={
     }
   }
 };
-CART_ROY_DMG.thunder=31;
+CART_ROY_DMG.thunder=30;
 CART_ITEMS.thunder={name:'THUNDERBOLT',col:'#ffdf52',desc:'Gold drop in Royale. Strike rivals in a 23 m radius and break cover.'};
 CART_ITEM_IDS.push('thunder');
 CART_ITEM_FX.thunder={
@@ -46515,20 +46541,55 @@ const CartDisplay = {
 // channel. No accounts, tracker or game server. Only exchange codes with
 // a trusted player. This is for friendly races, with client-reported times.
 const CartLink={
-  open(m){
+  open(m,course="midnight",online=false){
     this.close();
     const P=CartPanel.show('Live duel','Race one lap against a friend’s live ghost. Exchange codes privately. A direct connection can reveal your network address to your opponent.',()=>CartClub.open(m));
-    if(!window.RTCPeerConnection){P.note.textContent='This browser does not support WebRTC. Use Ghost Exchange instead.';return;}
     const track=P.node('select','',P.body);track.className='wide';
     for(const id of ['midnight',...CART_TRACK_ORDER]){
       const o=P.node('option',CART_TRACKS[id].name,track);o.value=id;
     }
+    track.value=course;track.setAttribute('aria-label','Duel course');
+    const local=()=>this.pass(m,track.value);
+    if(!window.RTCPeerConnection){
+      P.button('Pass & play',local,'Two players on one phone','wide primary');
+      P.note.textContent='This browser cannot connect live. Take turns here or use Ghost Exchange.';
+      return;
+    }
     const network=P.node('select','',P.body);network.className='wide';
     P.node('option','Same network · local connection only',network);
     P.node('option','Internet · use Google STUN for discovery',network);
+    network.selectedIndex=online?1:0;network.setAttribute('aria-label','Connection type');
     for(const host of [true,false])P.button(host?'Host':'Join',()=>this.lobby(m,host,network.selectedIndex===1,track.value),
       host?'Choose the course above':'Paste a friend’s offer',host?'primary':'');
+    P.button('Pass & play',local,'One phone · two laps · fastest player wins','wide');
     P.note.textContent='Both players need this build. Some networks block direct connections. Ghost Exchange works offline.';
+  },
+  pass(m,track){
+    this.close();CartPanel.close();
+    m.start({mode:'tt',track,laps:1,seed:31337,passPlayer:1});
+  },
+  nextTurn(s){
+    if(Game.scene!==s)return;
+    const first=s.opts.passPlayer===1;
+    const rival=first?{time:s.player.finishT,rows:s.runTape}:null;
+    s.release();
+    Game.setScene(new CartRaceScene({...s.opts,passPlayer:first?2:1,rival}));
+  },
+  passResults(s,ctx,P){
+    const x=P.x+P.w/2, y=P.y, h=P.h-60;
+    const second=s.opts.passPlayer===2;
+    const t1=second?s.opts.rival.time:s.player.finishT,t2=s.player.finishT;
+    const diff=t2-t1,tie=Math.abs(diff)<.01;
+    const title=!second?'PASS THE PHONE':tie?'DEAD HEAT':diff>0?'PLAYER 1 WINS':'PLAYER 2 WINS';
+    BurnsUIKit.title(ctx,title,x,y+h*.18,Math.min(24,P.w/15));
+    BurnsUI.text(ctx,s.name,x,y+h*.32,12,'#ffd84a',{ui:true});
+    for(let j=0;j<(second?2:1);j++){
+      const row=y+h*(.52+j*.15),w=Math.min(138,P.w/2-22),col=j?'#ff9ad8':'#79ffdb';
+      BurnsUI.text(ctx,'PLAYER '+(j+1),x-w,row,14,col,{align:'left'});
+      BurnsUI.text(ctx,cartFmtTime(j?t2:t1),x+w,row,16,col,{align:'right'});
+    }
+    const note=!second?'Player 2 chases the ghost. Tap when ready.':tie?'Same time to the hundredth!':'Won by '+Math.abs(diff).toFixed(2)+'s';
+    BurnsUI.text(ctx,note,x,y+h*.85,Math.min(13,P.w/25),'#ffffff',{ui:true});
   },
   lobby(m,host,online,track){
     this.close();
@@ -46541,7 +46602,10 @@ const CartLink={
       this.close();
       incoming.disabled=connect.disabled=copy.disabled=true;
       output.value='';output.placeholder='Connection unavailable';
-      P.note.textContent='No direct route. Go back to try another network or use Ghost Exchange.';
+      P.note.textContent='No direct route. '+(online?'Try the same Wi-Fi or use Ghost Exchange.':'Use the same Wi-Fi or go back and choose Internet on both devices.');
+      P.button('Retry',()=>this.lobby(m,host,online,session.track),'Fresh codes');
+      P.button('Pass & play',()=>this.pass(m,session.track),'One phone');
+      P.note.scrollIntoView({block:'nearest'});
     };
     const deadline=()=>{
       clearTimeout(session.timer);
@@ -46549,41 +46613,68 @@ const CartLink={
     };
     const P=CartPanel.show(host?'Host a duel':'Join a duel',host?
       'Send the offer to your friend. Paste their answer below and connect.':
-      'Paste the host’s offer. Send the answer back to the host. Keep this screen open.',()=>this.open(m));
+      'Paste the host’s offer. Send the answer back to the host. Keep this screen open.',()=>this.open(m,session.track,online));
+    P.note.setAttribute('role','status');
     const incoming=P.node('textarea','',P.body);incoming.className='wide';
     incoming.placeholder=host?'Paste answer':'Paste offer';incoming.maxLength=32000;
+    incoming.setAttribute('aria-label',incoming.placeholder);
+    incoming.autocapitalize='off';incoming.spellcheck=false;
     const connect=P.button(host?'Connect':'Create answer',async()=>{
       try{
         connect.disabled=true;
-        const data=JSON.parse(atob(incoming.value.trim()));
+        const data=JSON.parse(atob(incoming.value.replace(/\s/g,'')));
+        if(data.type && data.type!==(host?'answer':'offer'))throw Error();
         if(data.v!==1 || typeof data.track!=='string' || !['midnight',...CART_TRACK_ORDER].includes(data.track) ||
           (host && data.track!==track) || typeof data.sdp!=='string' ||
-          !data.sdp.includes('m=application ') || /m=(audio|video) /.test(data.sdp))throw Error();
+          !/^m=application /m.test(data.sdp) || /^m=(?!application )/m.test(data.sdp))throw Error();
         if(!data.sdp.includes('a=candidate:'))throw Error();
-        session.track=data.track;
         await peer.setRemoteDescription({type:host?'answer':'offer',sdp:data.sdp});
-        if(!host)await peer.setLocalDescription(await peer.createAnswer());
-        if(this.session===session){
+        if(this.session!==session)return;
+        incoming.disabled=true;
+        session.track=data.track;
+        if(host){
           P.note.textContent='Connecting on '+CART_TRACKS[data.track].name+'…';
-          if(host)deadline();
+          deadline();
+        }else{
+          P.note.textContent='Preparing answer…';
+          await prepare(await peer.createAnswer());
         }
       }catch(e){
-        if(this.session===session){P.note.textContent='Check the code or go back to start a fresh connection.';connect.disabled=false;}
+        if(this.session!==session)return;
+        if(peer.remoteDescription)return unreachable();
+        P.note.textContent='Check the '+(host?'answer':'offer')+' and paste the complete code.';
+        connect.disabled=false;
       }
     },'','wide primary');
     const output=P.node('textarea','',P.body);output.className='wide';output.readOnly=true;
+    output.setAttribute('aria-label',host?'Your offer':'Your answer');
     output.placeholder=host?'Preparing your offer…':'Your answer will appear here';
     const copy=P.button(host?'Copy offer':'Copy answer',async()=>{
       output.select();
       try{await navigator.clipboard.writeText(output.value);copy.textContent='Copied';}
       catch(e){P.note.textContent='Copy the selected text and send it privately.';}
     },'','wide');copy.disabled=true;
-    peer.onicegatheringstatechange=()=>{
-      if(peer.iceGatheringState!=='complete'||this.session!==session)return;
-      if(!peer.localDescription?.sdp.includes('a=candidate:')){unreachable();return;}
-      output.value=btoa(JSON.stringify({v:1,track:session.track,sdp:peer.localDescription.sdp}));
+    // The code must include the gathered routes. Browsers signal completion
+    // through either event, sometimes before setLocalDescription resolves.
+    connect.disabled=host;
+    const publish=()=>{
+      if(this.session!==session || output.value)return;
+      clearTimeout(session.gather);
+      const desc=peer.localDescription;
+      if(!desc?.sdp.includes('a=candidate:'))return unreachable();
+      output.value=btoa(JSON.stringify({v:1,type:desc.type,track:session.track,sdp:desc.sdp}));
       copy.disabled=false;
+      if(host)connect.disabled=false;
+      P.note.textContent=CART_TRACKS[session.track].name+' · '+(host?'Send your offer privately.':'Send your answer and keep this screen open.');
     };
+    const prepare=async desc=>{
+      if(this.session!==session)return;
+      session.gather=setTimeout(publish,12000);
+      await peer.setLocalDescription(desc);
+      if(peer.iceGatheringState==='complete')publish();
+    };
+    peer.onicecandidate=e=>{if(!e.candidate)publish();};
+    peer.onicegatheringstatechange=()=>{if(peer.iceGatheringState==='complete')publish();};
     peer.onconnectionstatechange=()=>{
       if(this.session!==session)return;
       if(['failed','closed'].includes(peer.connectionState)){
@@ -46594,26 +46685,27 @@ const CartLink={
     const attach=ch=>{
       if(session.channel || ch.label!=='race'){ch.close();return;}
       session.channel=ch;
-      ch.onclose=()=>{session.lost=true;};
+      ch.onclose=()=>{session.lost=true;unreachable();};
       ch.onmessage=e=>this.receive(session,e.data);
-      ch.onopen=()=>{
-        if(this.session!==session || Game.scene!==m)return;
+      const start=()=>{
+        if(this.session!==session || Game.scene!==m || session.started)return;
+        session.started=true;
         clearTimeout(session.timer);
         P.close();
         m.start({mode:'tt',live:true,track:session.track,laps:1,seed:31337});
       };
+      ch.onopen=start;
+      if(ch.readyState==='open')start();
     };
     if(host){
       attach(peer.createDataChannel('race'));
-      peer.createOffer().then(o=>peer.setLocalDescription(o)).catch(()=>{
-        if(this.session===session)P.note.textContent='This device could not prepare an offer.';
-      });
+      peer.createOffer().then(prepare).catch(unreachable);
     }else peer.ondatachannel=e=>attach(e.channel);
   },
   close(){
     const q=this.session;this.session=null;
     if(!q)return;
-    clearTimeout(q.timer);
+    clearTimeout(q.timer);clearTimeout(q.gather);
     q.channel?.close();q.peer.close();
   },
   receive(q,raw){
@@ -46980,7 +47072,7 @@ const CartNight={
     const y=.045+.17*Math.min(16,d);
     if(k.y<y-.46 && !k.onBridge)return ground;
     if(!k.air && k.fwd>4)k.onBridge=true;
-    if(k.onBridge && d>29 && k.bridgeLap!==b.lap && k.fwd>8){
+    if(k.onBridge && !k.fly && d>29 && k.bridgeLap!==b.lap && k.fwd>8){
       k.bridgeLap=b.lap;
       s.boost(k,1.35,'bridge');k.air=k.hop=true;k.vy=6.2;
       b.fall=Math.min(s.raceT+.15,b.fall);
