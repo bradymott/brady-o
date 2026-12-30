@@ -1,5 +1,5 @@
 // service worker: makes the game load instantly and work offline
-const CACHE = 'app-world-26776a7f0c';
+const CACHE = 'app-world-66e746116a';
 const SHELL = ["./","./index.html","./manifest.webmanifest","./icon-180.png","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./icon-32.png"];
 self.addEventListener('install', e => {
   const files = SHELL;
